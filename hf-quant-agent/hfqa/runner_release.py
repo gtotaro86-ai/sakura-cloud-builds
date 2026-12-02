@@ -140,6 +140,10 @@ SETUP_SECONDS = 10 * 60     # checkout, runtime download and bridge build before
 UPLOAD_RESERVE_SECONDS = 15 * 60
 REPACK_OFF_MEMORY_MULTIPLE = 2.0  # a model more than twice the machine's memory cannot be repacked at all: do not waste the first attempt
 ALLOCATION_FAILURES = ('CPU_REPACK', 'insufficient memory', 'failed to allocate')
+# llama.cpp aborts while scheduling the graph when a CPU "extra" buffer (AMX on the Intel Xeon runners, repacked weights) cannot take an op:
+# GGML_ASSERT(*cur_backend_id != -1) (upstream ggml-org/llama.cpp#33304, #32197). Measured 2026-12-02 with Moon-Beam 2 (bailingmoe3) on an Intel Xeon 6975P-C
+# runner: b11669 and b12921 both abort with repacking and pass with --no-repack, for our Q2_K and the author's own Q4_K_M.
+SCHEDULER_FAILURES = ('cur_backend_id != -1',)
 
 
 def remaining_job_seconds(started_monotonic: float) -> int:
@@ -151,13 +155,15 @@ def run_inference(llama_cli: Path, files: list[dict], logs: Path, cpus: int, mem
     """One real generation by the stock runtime on the exact shards (the first shard loads the rest).
 
     The proven default (weight repacking on) is tried first. If the runtime then cannot allocate its repacked copy of the weights (a model larger than
-    the machine's memory), the same test is repeated once with the stock option --no-repack; any other failure is reported as it is.
+    the machine's memory) or aborts while placing an op on a repacked CPU buffer (SCHEDULER_FAILURES), the same test is repeated once with the stock option
+    --no-repack; any other failure is reported as it is. The receipt says whether and why it was repeated.
     """
     total = sum(item['size'] for item in files)
     budget = inference_budget(total, cpus)
     repack = not (memory_bytes and total > REPACK_OFF_MEMORY_MULTIPLE * memory_bytes)
     started = time.monotonic()
     retried = False
+    reason = None
     while True:
         timeout = budget['timeout_seconds']
         if remaining_seconds is not None:
@@ -172,10 +178,14 @@ def run_inference(llama_cli: Path, files: list[dict], logs: Path, cpus: int, mem
             except OSError:
                 tail = ''
             if repack and not retried and any(marker in tail for marker in ALLOCATION_FAILURES):
-                repack, retried = False, True
+                repack, retried, reason = False, True, 'allocation'
+                continue
+            if repack and not retried and any(marker in tail for marker in SCHEDULER_FAILURES):
+                repack, retried, reason = False, True, 'scheduler_abort'
                 continue
             raise
     result['repack_retried_without_repacking'] = retried
+    result['repack_retry_reason'] = reason
     result.update(seconds=round(time.monotonic() - started, 1), model_bytes=total, shard_count=len(files),
                   shard_sha256_after_inference={item['name']: sha256_file(item['path']) for item in files})
     if any(result['shard_sha256_after_inference'][item['name']] != item['sha256'] for item in files):

@@ -112,6 +112,60 @@ def for_architecture(architecture: str | None) -> dict | None:
     return None
 
 
+POLICIES = ('newest', 'baseline_first')
+KEEP_NEWEST = 10  # approved newer builds kept besides the baseline and the builds open jobs still use
+
+
+def _policy_path() -> Path:
+    return Path(os.environ.get('HFQA_DATA', 'data')) / 'runtime-policy.json'
+
+
+def policy() -> str:
+    """Which build a job gets for an architecture the baseline knows too.
+
+    `newest` (default since 0.23.32): the newest approved build that knows the architecture, so new model variants of known architectures (a Ling 3 checkpoint,
+    a Kolibri revision) run on current llama.cpp code. `baseline_first`: the shipped baseline as before. The operator switch is the file
+    `$HFQA_DATA/runtime-policy.json` with {"policy": "baseline_first"}; it is read on every plan, so no deploy or restart is needed. Anything unreadable means `newest`."""
+    try:
+        value = json.loads(_policy_path().read_text(encoding='utf-8')).get('policy')
+    except (OSError, ValueError, AttributeError):
+        return 'newest'
+    return value if value in POLICIES else 'newest'
+
+
+def newest_for_architecture(architecture: str | None) -> dict | None:
+    """The newest approved build that knows the architecture, the baseline only when no newer approved build does."""
+    if not architecture:
+        return None
+    from hfqa import llama_arch
+    entries = approved()
+    for item in entries[1:] + entries[:1]:  # approved() lists the baseline first, then newer builds newest first
+        if llama_arch.knows(item['gguf_architectures'], architecture):
+            return {key: item[key] for key in ('tag', 'revision', 'url', 'sha256')}
+    return None
+
+
+def prune(keep_revisions=(), keep_newest: int = KEEP_NEWEST) -> list[str]:
+    """Drop approved newer builds beyond the newest `keep_newest`, except those in `keep_revisions` (builds open jobs still use: their receipts are checked against
+    the approved list). The baseline is never in the overlay. Returns the removed tags."""
+    overlay = _overlay()
+    newer = sorted(((rev, item) for rev, item in overlay.items() if rev != BASELINE_REVISION and TAG.fullmatch(str(item.get('tag') or ''))),
+                   key=lambda pair: int(pair[1]['tag'][1:]), reverse=True)
+    keep = set(keep_revisions) | {rev for rev, _ in newer[:max(0, int(keep_newest))]}
+    removed = [item['tag'] for rev, item in newer if rev not in keep]
+    if not removed:
+        return []
+    for rev, item in newer:
+        if rev not in keep:
+            overlay.pop(rev, None)
+    path = _path()
+    handle, name = tempfile.mkstemp(prefix='.approved-runtimes-', dir=path.parent)
+    with os.fdopen(handle, 'w', encoding='utf-8') as out:
+        json.dump(overlay, out, indent=1, sort_keys=True)
+    os.replace(name, path)
+    return removed
+
+
 def approve(descriptor: dict, gguf_architectures: list[str], qualification: dict) -> dict:
     descriptor = validate_descriptor(descriptor)
     if not gguf_architectures:
