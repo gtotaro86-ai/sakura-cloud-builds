@@ -471,9 +471,16 @@ jobs:
       - name: Install the official converter's requirements (CPU only)
         run: |
           set -euo pipefail
+          # transformers exactly as the checked-out llama.cpp pins it for its converter. A newer release that knows an architecture itself rewrites the
+          # config while loading it (MiniCPM5MoEForCausalLM became MiniCPM5MoeForCausalLM, first_k_dense_replace became mlp_layer_types), and the
+          # converter then rejects the model (0.23.39).
+          TRANSFORMERS=$(grep -hoE '^transformers==[0-9][0-9a-z.]*' "$GITHUB_WORKSPACE/llama/requirements/requirements-convert_legacy_llama.txt" 2>/dev/null | head -n 1 || true)
+          TRANSFORMERS="${TRANSFORMERS:-transformers==4.57.6}"
+          echo "converter requirement: $TRANSFORMERS"
           python -m venv "$RUNNER_TEMP/convert-env"
           "$RUNNER_TEMP/convert-env/bin/pip" install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          "$RUNNER_TEMP/convert-env/bin/pip" install --quiet numpy sentencepiece transformers protobuf safetensors requests huggingface_hub hf-xet
+          "$RUNNER_TEMP/convert-env/bin/pip" install --quiet numpy sentencepiece "$TRANSFORMERS" protobuf safetensors requests huggingface_hub hf-xet
+          "$RUNNER_TEMP/convert-env/bin/python" -c 'import transformers, huggingface_hub; print("transformers", transformers.__version__, "| huggingface_hub", huggingface_hub.__version__)'
           df -h / /mnt | cat
       - name: Convert to BF16 GGUF, upload shard by shard, verify on the Hub
         working-directory: hf-quant-agent
