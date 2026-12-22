@@ -24,6 +24,15 @@ class _FileReader:
             return handle.read(count)
 
 
+def _dimensions(shape) -> list:
+    """The tensor's dimensions without trailing ones. Since llama.cpp b13360 (commit 70c67e1cf) its GGUF writer stores all four
+    dimensions, while our streamed output keeps the source's one or two: [256] and [256, 1, 1, 1] are the same tensor."""
+    dimensions = list(shape)
+    while len(dimensions) > 1 and dimensions[-1] == 1:
+        dimensions.pop()
+    return dimensions
+
+
 def tensor_catalogue(path) -> dict:
     path = Path(path)
     reader = _FileReader(path)
@@ -39,7 +48,7 @@ def tensor_catalogue(path) -> dict:
             digest.update(block)
             start += len(block)
             left -= len(block)
-        catalogue[tensor.name] = {'type': tensor.type, 'shape': list(tensor.shape), 'sha256': digest.hexdigest()}
+        catalogue[tensor.name] = {'type': tensor.type, 'shape': _dimensions(tensor.shape), 'sha256': digest.hexdigest()}
     return catalogue
 
 

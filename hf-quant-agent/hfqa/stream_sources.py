@@ -48,7 +48,9 @@ def select_stream_sources(analysis: dict, timeout: float = 30, *, component: str
         if re.search(r'mmproj|(?:^|[-_./])imatrix',lowered):continue
         # The same for speculative-decoding (MTP) modules and Engram table files: sidecars far smaller than the model. In unsloth/Qwen3.8-Flash-Next-GGUF a 5 GB
         # MTP/...-shared-BF16.gguf won "smallest complete set" over the 354 GB BF16 set. Only a folder or a file NAME that starts with mtp/engram counts.
-        if re.search(r'(?:^|/)(?:mtp|engram)(?:[-_.]|/)',lowered):continue
+        # Drafters for speculative decoding too (ggml-org/Muse-Glimmer-1.5-30B-GGUF, 2026-12-18: dflash-...-BF16.gguf, 5.6 GB, won over the 55.7 GB model and the GitHub run failed
+        # at the real inference): a NAME that starts with dflash/dflash2/dspine/eagleN. A plain 'Eagle-7B' (RWKV) has no digit right behind 'eagle' and stays a model.
+        if re.search(r'(?:^|/)(?:mtp|engram|dflash\d*|dspine|eagle\d+)(?:[-_.]|/)',lowered):continue
         tagged=bool(re.search(PRECISION_TAG,lowered))
         split=re.search(r'-(\d{5})-of-(\d{5})(?=\.gguf$)',name,re.I)
         if not tagged and (component or split or re.search(OTHER_TAG,lowered)):continue
