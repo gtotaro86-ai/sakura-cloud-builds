@@ -19,6 +19,7 @@ def main() -> None:
     parser.add_argument('--job-id', required=True)
     parser.add_argument('--branch', required=True)
     parser.add_argument('--upload', action='store_true')
+    parser.add_argument('--connections', type=int, default=1, help='parallel range requests to each table source (at most 16)')
     args = parser.parse_args()
     raw = Path(args.manifest)
     if raw.stat().st_size > 1024 ** 2:
@@ -35,7 +36,7 @@ def main() -> None:
         from huggingface_hub import HfApi
         api = HfApi(token=token)
     env = {k: os.environ[k] for k in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'GITHUB_REPOSITORY', 'RUNNER_NAME', 'RUNNER_OS', 'RUNNER_ARCH') if k in os.environ}
-    receipt = run_hybrid(manifest, ggml_path=args.ggml, work=Path(args.work), job_id=args.job_id, api=api, branch=args.branch, env=env)
+    receipt = run_hybrid(manifest, ggml_path=args.ggml, work=Path(args.work), job_id=args.job_id, api=api, branch=args.branch, env=env, connections=args.connections)
     import hashlib
     receipt['manifest_sha256'] = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     receipts = Path(args.work) / 'receipts'

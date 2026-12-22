@@ -13,6 +13,8 @@ import math
 import os
 import re
 import struct
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -245,6 +247,8 @@ def _output_header(remote, quant, tensors):
 
 class QuantizedStream:
     """Single-use output iterator. receipt is set ONLY after all source bytes verify."""
+    workers = 1  # rows are quantized in the calling thread unless use_workers() asks for more
+
     def __init__(self, remote, descriptor, quant, quantizer, should_stop=None):
         if quant not in QUANTS:
             raise ValueError('unsupported target quant')
@@ -310,6 +314,13 @@ class QuantizedStream:
         self.header = _output_header(remote, quant, self.tensors)
         self.size = len(self.header) + offset
 
+    def use_workers(self, count):
+        """Quantize row chunks on `count` threads. The chunks, their order and therefore every output byte stay the same: ggml_quantize_chunk treats rows
+        independently and releases the interpreter lock. At most three chunks per thread are held in memory."""
+        if type(count) is not int or not 1 <= count <= 64 or self.used:
+            raise ValueError('worker count must be a small positive integer, set before the stream starts')
+        self.workers = count
+
     def _quantize_chunk(self, tensor, raw, first_row):
         return self.quantizer.quantize_rows(raw, tensor['input_type'], tensor['type'], tensor['shape'][0])
 
@@ -343,33 +354,55 @@ class QuantizedStream:
         check()
         if self.descriptor.get('sources') is not None:
             self.remote.reader.begin_verified_pass()
-        yield emit(self.header)
-        for tensor in self.tensors:
-            skip_source(tensor['source_start'])
-            cols = tensor['shape'][0]
-            rows = math.prod(tensor['shape'][1:])
-            block, width = LAYOUTS[tensor['input_type']]
-            input_rowbytes = cols // block * width
-            rows_per_chunk = max(1, ROW_WORK_BYTES // (cols * 4))
+        pool = ThreadPoolExecutor(self.workers, thread_name_prefix='hfqa-quantize') if self.workers > 1 else None
+        limit = 3 * self.workers if pool else 1
+        def chunks():
+            """Read the source strictly in order (this thread hashes it) and hand out one entry per row chunk, in output order."""
+            nonlocal cursor
+            for tensor in self.tensors:
+                skip_source(tensor['source_start'])
+                cols = tensor['shape'][0]
+                rows = math.prod(tensor['shape'][1:])
+                block, width = LAYOUTS[tensor['input_type']]
+                input_rowbytes = cols // block * width
+                rows_per_chunk = max(1, ROW_WORK_BYTES // (cols * 4))
+                for start in range(0, rows, rows_per_chunk):
+                    chunk_rows = min(rows_per_chunk, rows - start)
+                    raw = read_source(cursor, chunk_rows * input_rowbytes)
+                    cursor += len(raw)
+                    result = pool.submit(self._quantize_chunk, tensor, raw, start) if pool else self._quantize_chunk(tensor, raw, start)
+                    yield tensor, chunk_rows, result, start + chunk_rows == rows
+        try:
+            yield emit(self.header)
+            pending, upcoming = deque(), chunks()
             tensor_hash, tensor_bytes = hashlib.sha256(), 0
-            for start in range(0, rows, rows_per_chunk):
-                count = min(rows_per_chunk, rows - start) * input_rowbytes
-                raw = read_source(cursor, count)
-                cursor += count
-                result = self._quantize_chunk(tensor, raw, start)
+            while True:
+                while len(pending) < limit and (entry := next(upcoming, None)) is not None:
+                    pending.append(entry)
+                if not pending:
+                    break
+                tensor, chunk_rows, result, last = pending.popleft()
+                if pool:
+                    result = result.result()
                 output_block, output_width = LAYOUTS[tensor['type']]
-                if len(result) != (count // input_rowbytes) * cols // output_block * output_width:
+                if len(result) != chunk_rows * tensor['shape'][0] // output_block * output_width:
                     raise RuntimeError('native output chunk byte count differs from global plan')
                 tensor_hash.update(result)
                 tensor_bytes += len(result)
                 yield emit(result)
-            if tensor_bytes != tensor['nbytes']:
-                raise RuntimeError('quantized tensor byte count differs from global plan')
-            padding = -tensor_bytes % self.remote.alignment
-            if padding:
-                yield emit(b'\0' * padding)
-            proofs.append({'name': tensor['name'], 'type': tensor['type'], 'bytes': tensor_bytes,
-                           'sha256': tensor_hash.hexdigest()})
+                if not last:
+                    continue
+                if tensor_bytes != tensor['nbytes']:
+                    raise RuntimeError('quantized tensor byte count differs from global plan')
+                padding = -tensor_bytes % self.remote.alignment
+                if padding:
+                    yield emit(b'\0' * padding)
+                proofs.append({'name': tensor['name'], 'type': tensor['type'], 'bytes': tensor_bytes,
+                               'sha256': tensor_hash.hexdigest()})
+                tensor_hash, tensor_bytes = hashlib.sha256(), 0
+        finally:
+            if pool:
+                pool.shutdown(wait=True, cancel_futures=True)
         skip_source(self.descriptor['size'])
         source_checks = None
         if self.descriptor.get('sources') is not None:
@@ -476,6 +509,9 @@ class ShardedQuantizedStream:
                 raise RuntimeError('output shard plan exceeded its exact byte limit')
             self.shards.append({'index': index, 'header_size': header_size, 'size': size, 'tensors': tensors})
         self.size = sum(item['size'] for item in self.shards)
+
+    def use_workers(self, count):
+        self.base.use_workers(count)
 
     def _make_base(self, remote, descriptor, quant, quantizer, should_stop):
         return QuantizedStream(remote, descriptor, quant, quantizer, should_stop)

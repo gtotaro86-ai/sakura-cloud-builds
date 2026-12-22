@@ -6,7 +6,9 @@ prefetch can overlap the beginning of the first tensor payload.
 from __future__ import annotations
 import re
 import struct
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -15,6 +17,9 @@ from hfqa.retries import TransientTransferError, classify
 
 MAX_RANGE_BYTES = 8 * 1024**2
 MAX_HEADER_BYTES = 64 * 1024**2
+MAX_CONNECTIONS = 16
+DIRECT_URL_SECONDS = 600  # how long the storage address behind one pinned file is reused; the Hub signs it for longer
+STORAGE_HOSTS = ('.hf.co', '.huggingface.co')
 
 
 def descriptor_url(descriptor: dict) -> str:
@@ -28,7 +33,7 @@ def descriptor_url(descriptor: dict) -> str:
 
 class RangeReader:
     def __init__(self, descriptor: dict, opener=None, *, max_retries: int = 3,
-                 retry_delays: tuple[float, ...] = (1.0, 4.0, 15.0), sleeper=None):
+                 retry_delays: tuple[float, ...] = (1.0, 4.0, 15.0), sleeper=None, reuse_redirect: bool = False):
         if type(max_retries) is not int or max_retries < 0:
             raise ValueError('max_retries must be a non-negative integer')
         self.url=descriptor_url(descriptor)
@@ -40,10 +45,31 @@ class RangeReader:
         self.sleeper=sleeper or time.sleep
         self.bytes_read=0
         self.request_count=0
+        self._lock=threading.Lock()
+        # The Hub answers every file request with a redirect to its storage and allows 3000 such answers per 5 minutes and address (measured 2026-12-22).
+        # Fast parallel reads would run into that limit, so the storage address may be reused for a while. Never with a custom opener: it may add a credential.
+        self.reuse_redirect=bool(reuse_redirect) and opener is None
+        self._direct=None
 
     def _attempt_read_range(self, offset: int, count: int) -> bytes:
+        direct=self._direct
+        if direct is not None and time.monotonic()<direct[1]:
+            try:
+                return self._request_range(direct[0],offset,count)
+            except urllib.error.HTTPError as error:
+                error.close()  # expired or refused: ask the Hub for a new address, the pinned URL stays the only authority
+                self._direct=None
+        return self._request_range(self.url,offset,count)
+
+    def _remember(self, final) -> None:
+        if not self.reuse_redirect or not isinstance(final,str) or final==self.url:return
+        parts=urllib.parse.urlsplit(final)
+        if parts.scheme=='https' and (parts.hostname or '').endswith(STORAGE_HOSTS):
+            self._direct=(final,time.monotonic()+DIRECT_URL_SECONDS)
+
+    def _request_range(self, url: str, offset: int, count: int) -> bytes:
         end=offset+count-1
-        req=urllib.request.Request(self.url,headers={'Range':f'bytes={offset}-{end}', 'Accept-Encoding':'identity', 'User-Agent':'hf-quant-agent/0.2'})
+        req=urllib.request.Request(url,headers={'Range':f'bytes={offset}-{end}', 'Accept-Encoding':'identity', 'User-Agent':'hf-quant-agent/0.2'})
         with self.opener(req,timeout=45) as response:
             expected=f'bytes {offset}-{end}/{self.size}'
             if response.status!=206 or response.headers.get('Content-Range')!=expected:
@@ -54,6 +80,7 @@ class RangeReader:
         if len(blob)<count:
             raise TransientTransferError('truncated range response')
         if len(blob)>count:raise IOError('oversized range response')
+        if url==self.url and self.reuse_redirect:self._remember(response.geturl())
         return blob
 
     def read_range(self, offset: int, count: int) -> bytes:
@@ -75,7 +102,7 @@ class RangeReader:
                 if delay>0:
                     self.sleeper(delay)
             else:
-                self.bytes_read+=len(blob);self.request_count+=1
+                with self._lock:self.bytes_read+=len(blob);self.request_count+=1
                 return blob
 
     def iter_range(self, offset: int, count: int, chunk_size: int=MAX_RANGE_BYTES):
@@ -232,6 +259,10 @@ class ConcatenatedRangeReader:
             result.extend(raw);offset+=size;count-=size
         return bytes(result)
 
+    def close(self):
+        for reader in self.readers:
+            if hasattr(reader,'clear_cache'):reader.clear_cache()
+
     def finish_verified_pass(self):
         if self._hashes is None or self._cursor!=self.size:raise ValueError('source verification pass is incomplete')
         proofs=[]
@@ -289,6 +320,9 @@ class BufferedRangeReader:
     def clear_cache(self):
         self._start=-1;self._cache=b''
 
+    def _load(self, start):
+        return self.inner.read_range(start,min(self.window_bytes,self.size-start))
+
     @property
     def bytes_read(self):return self.inner.bytes_read
 
@@ -300,8 +334,48 @@ class BufferedRangeReader:
         result=bytearray()
         while count:
             if not self._start<=offset<self._start+len(self._cache):
-                self._start=offset//self.window_bytes*self.window_bytes
-                self._cache=self.inner.read_range(self._start,min(self.window_bytes,self.size-self._start))
+                start=offset//self.window_bytes*self.window_bytes
+                self._cache=self._load(start);self._start=start
             local=offset-self._start;size=min(count,len(self._cache)-local)
             result.extend(self._cache[local:local+size]);offset+=size;count-=size
         return bytes(result)
+
+
+class PrefetchRangeReader(BufferedRangeReader):
+    """BufferedRangeReader that fetches the next windows in parallel while one consumer reads the file from start to end.
+
+    The consumer still gets every byte in source order from the same checked range requests, so hashes and output cannot depend on it. Read-ahead starts only
+    with the second window in a row: header inspection and sampled rows cost no additional traffic. Memory: at most `windows` + 1 windows of 8 MiB.
+    A failed window raises where the consumer would have read it, after the retries of the inner reader.
+    """
+    def __init__(self, reader, window_bytes=MAX_RANGE_BYTES, connections=8, windows=None):
+        super().__init__(reader,window_bytes)
+        if type(connections) is not int or not 1<=connections<=MAX_CONNECTIONS:raise ValueError('invalid number of source connections')
+        windows=2*connections if windows is None else windows
+        if type(windows) is not int or not connections<=windows<=4*MAX_CONNECTIONS:raise ValueError('invalid read-ahead window count')
+        self.connections=connections;self.windows=windows
+        self._pool=None;self._pending={};self._expected=None
+
+    def clear_cache(self):
+        super().clear_cache()
+        pool,self._pool=self._pool,None
+        self._pending={};self._expected=None
+        if pool is not None:pool.shutdown(wait=False,cancel_futures=True)
+
+    close=clear_cache
+
+    def _load(self, start):
+        future=None
+        if start!=self._expected:
+            if self._pool is not None:self.clear_cache()  # the consumer jumped: drop the read-ahead of the old position
+        else:
+            future=self._pending.pop(start,None)
+            from concurrent.futures import ThreadPoolExecutor
+            if self._pool is None:self._pool=ThreadPoolExecutor(self.connections,thread_name_prefix='hfqa-source')
+            if future is None:future=self._pool.submit(super()._load,start)
+            following=start+self.window_bytes
+            while len(self._pending)<self.windows and following<self.size:
+                if following not in self._pending:self._pending[following]=self._pool.submit(super()._load,following)
+                following+=self.window_bytes
+        self._expected=start+self.window_bytes
+        return super()._load(start) if future is None else future.result()

@@ -17,15 +17,15 @@ import uuid
 from pathlib import Path
 
 from hfqa import hybrid
-from hfqa.remote_gguf import BufferedRangeReader, RangeReader, inspect_remote_gguf
-from hfqa.runner_release import DISK_RESERVE, runner_facts, sha256_file, stage_on_branch
+from hfqa.remote_gguf import inspect_remote_gguf
+from hfqa.runner_release import DISK_RESERVE, runner_facts, sha256_file, source_reader, stage_on_branch
 
 SCHEMA = 'hfqa.hybrid-receipt/1'
 SELF_CHECK_TOLERANCE = 0.30
 
 
-def open_remote(descriptor: dict):
-    reader = BufferedRangeReader(RangeReader(descriptor))
+def open_remote(descriptor: dict, connections: int = 1):
+    reader = source_reader(descriptor, connections)
     return inspect_remote_gguf(descriptor, reader=reader, allow_split=True, extra_layouts=hybrid.NUMPY_LAYOUTS)
 
 
@@ -103,13 +103,15 @@ def verify_output(path: Path, template, plan: dict, ggml: hybrid.Ggml, sources: 
             'max_relative_rms': max(checked) if checked else None}
 
 
-def run_hybrid(manifest: dict, *, ggml_path, work: Path, job_id: str, api=None, branch: str | None = None, env: dict | None = None, log=print) -> dict:
+def run_hybrid(manifest: dict, *, ggml_path, work: Path, job_id: str, api=None, branch: str | None = None, env: dict | None = None, log=print,
+               connections: int = 1) -> dict:
     spec = manifest['hybrid']
     t0 = time.monotonic()
     facts = runner_facts(work)
     ggml = hybrid.Ggml(ggml_path, manifest['runtime_revision'])
     template = open_remote(spec['template'])
-    sources = {key: {'remote': open_remote(descriptor), 'descriptor': descriptor} for key, descriptor in spec['sources'].items()}
+    extra = {} if connections == 1 else {'connections': connections}
+    sources = {key: {'remote': open_remote(descriptor, **extra), 'descriptor': descriptor} for key, descriptor in spec['sources'].items()}
     own_name = spec.get('compat', {}).get('own_tensor')
     compat = None
     if own_name:
@@ -123,7 +125,11 @@ def run_hybrid(manifest: dict, *, ggml_path, work: Path, job_id: str, api=None, 
     t1 = time.monotonic()
     name = spec['output_filename']
     path = work / name
-    receipt = materialize(stream, path, log=log)
+    try:
+        receipt = materialize(stream, path, log=log)
+    finally:
+        for item in sources.values():
+            getattr(getattr(item['remote'], 'reader', None), 'clear_cache', lambda: None)()
     t2 = time.monotonic()
     verification = verify_output(path, template, plan, ggml, sources)
     t3 = time.monotonic()

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from hfqa.gguf import TENSOR_TYPES, validate_gguf
 from hfqa.quantize import inference_budget, test_inference
-from hfqa.remote_gguf import BufferedRangeReader, RangeReader, inspect_remote_gguf, inspect_remote_source_set
+from hfqa.remote_gguf import BufferedRangeReader, PrefetchRangeReader, RangeReader, inspect_remote_gguf, inspect_remote_source_set
 from hfqa.streaming import DEFAULT_SHARD_BYTES, NativeQuantizer, ShardedQuantizedStream, shard_filename
 
 SCHEMA = 'hfqa.runner-release-receipt/1'
@@ -65,11 +65,18 @@ def runner_facts(work: Path) -> dict:
             'platform': platform.platform(), 'machine': platform.machine()}
 
 
-def open_source(source: dict):
+def source_reader(descriptor: dict, connections: int = 1):
+    """One connection is the default (Oracle reads headers only, and its small server stays unburdened); the GitHub worker asks for more."""
+    if connections == 1:
+        return BufferedRangeReader(RangeReader(descriptor))
+    return PrefetchRangeReader(RangeReader(descriptor, reuse_redirect=True), connections=connections)
+
+
+def open_source(source: dict, connections: int = 1):
     if source.get('sources'):
-        readers = [BufferedRangeReader(RangeReader(item)) for item in source['sources']]
+        readers = [source_reader(item, connections) for item in source['sources']]
         return inspect_remote_source_set(source['sources'], readers=readers)
-    return inspect_remote_gguf(source, reader=BufferedRangeReader(RangeReader(source)))
+    return inspect_remote_gguf(source, reader=source_reader(source, connections))
 
 
 def materialize(stream: ShardedQuantizedStream, directory: Path, stem: str, *, log=print, every: float = 60.0) -> list[dict]:
@@ -138,7 +145,10 @@ def verify_shards(files: list[dict], structure: dict, tensor_count: int) -> list
 JOB_SECONDS = 350 * 60      # timeout-minutes of one release job in the workflow
 SETUP_SECONDS = 10 * 60     # checkout, runtime download and bridge build before the step starts
 UPLOAD_RESERVE_SECONDS = 15 * 60
-REPACK_OFF_MEMORY_MULTIPLE = 2.0  # a model more than twice the machine's memory cannot be repacked at all: do not waste the first attempt
+# Repacking copies most of the weights into memory that cannot be paged out. A model that fills the machine's memory by itself leaves no room for that copy:
+# two Sage-A1.5-27B jobs (2026-12-22: 16.8 GB on 16.5 GB, 19.5 GB on 16.8 GB) lost their whole runner 2-3 minutes after hours of quantizing, in this test.
+# Jobs of that size sometimes passed, so the cause is likely, not proven; without repacking the same smoke test is no slower (29 GB: 590 s, 22 GB repacked: 545 s).
+REPACK_OFF_MEMORY_MULTIPLE = 0.9
 ALLOCATION_FAILURES = ('CPU_REPACK', 'insufficient memory', 'failed to allocate')
 # llama.cpp aborts while scheduling the graph when a CPU "extra" buffer (AMX on the Intel Xeon runners, repacked weights) cannot take an op:
 # GGML_ASSERT(*cur_backend_id != -1) (upstream ggml-org/llama.cpp#33304, #32197). Measured 2026-12-02 with Moon-Beam 2 (bailingmoe3) on an Intel Xeon 6975P-C
@@ -187,7 +197,8 @@ def run_inference(llama_cli: Path, files: list[dict], logs: Path, cpus: int, mem
     result['repack_retried_without_repacking'] = retried
     result['repack_retry_reason'] = reason
     result.update(seconds=round(time.monotonic() - started, 1), model_bytes=total, shard_count=len(files),
-                  shard_sha256_after_inference={item['name']: sha256_file(item['path']) for item in files})
+                  # test_inference hashed the first shard after the run already; a second pass over a file larger than the memory costs minutes
+                  shard_sha256_after_inference={item['name']: result['model_sha256'] if index == 0 else sha256_file(item['path']) for index, item in enumerate(files)})
     if any(result['shard_sha256_after_inference'][item['name']] != item['sha256'] for item in files):
         raise RuntimeError('a shard changed during inference')
     return result
@@ -215,7 +226,7 @@ def stage_on_branch(api, repo_id: str, branch: str, files: list[dict], *, privat
 
 def release_quant(manifest: dict, source: dict, quant: str, *, bridge, ggml, llama_cli, work: Path, job_id: str,
                   api=None, branch: str | None = None, env: dict | None = None, log=print, experimental_matrix=None,
-                  qualified_matrix: bool = False) -> dict:
+                  qualified_matrix: bool = False, threads: int = 1, connections: int = 1) -> dict:
     """Run the whole runner step for one quant and return the receipt (nothing is written to `main`).
 
     `qualified_matrix` is the one case in which a weighted (imatrix) stream may be staged: the exact source, quant, calibration, runtime commit, library,
@@ -236,7 +247,7 @@ def release_quant(manifest: dict, source: dict, quant: str, *, bridge, ggml, lla
         from hfqa.stream_matrix_qualification import NATIVE_PINS
         if any(native.identity.get(key) != value for key, value in NATIVE_PINS.items()):
             raise ValueError('the loaded bridge or library differs from the qualified build; nothing is staged')
-    remote = open_source(source)
+    remote = open_source(source, connections)
     structure = source_structure(remote)
     stem = manifest.get('output_stem') or Path(source['filename']).stem
     if experimental_matrix is not None:
@@ -254,9 +265,15 @@ def release_quant(manifest: dict, source: dict, quant: str, *, bridge, ggml, lla
         if (manifest.get('imatrix') or {}).get('method') == 'stream_imatrix':
             raise ValueError('requested matrix stream has no validated matrix')
         stream = ShardedQuantizedStream(remote, source, quant, native, target_shard_bytes=int(manifest.get('target_shard_bytes') or DEFAULT_SHARD_BYTES))
-    log(json.dumps({'event': 'plan', 'quant': quant, 'planned_bytes': stream.size, 'shards': len(stream.shards), 'runner': facts}), flush=True)
+    if threads > 1:
+        stream.use_workers(threads)
+    log(json.dumps({'event': 'plan', 'quant': quant, 'planned_bytes': stream.size, 'shards': len(stream.shards), 'threads': threads, 'connections': connections,
+                    'runner': facts}), flush=True)
     t1 = time.monotonic()
-    files = materialize(stream, work / quant, stem, log=log)
+    try:
+        files = materialize(stream, work / quant, stem, log=log)
+    finally:
+        getattr(getattr(remote, 'reader', None), 'close', lambda: None)()  # no read-ahead thread outlives the source pass
     t2 = time.monotonic()
     shard_reports = verify_shards(files, structure, structure['tensor_count'])
     inference = run_inference(Path(llama_cli), files, work / quant / 'logs', facts['cpus'] or 1, facts.get('memory_total_bytes'), remaining_job_seconds(t0))

@@ -65,6 +65,7 @@ def run(args) -> dict:
     env = {k: os.environ[k] for k in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'GITHUB_REPOSITORY', 'RUNNER_NAME', 'RUNNER_OS', 'RUNNER_ARCH') if k in os.environ}
     receipt = release_quant(manifest, source, args.quant, bridge=args.bridge, ggml=args.ggml, llama_cli=args.llama_cli, work=work,
                             job_id=args.job_id, api=api, branch=args.branch, env=env,
+                            **{key: value for key in ('threads', 'connections') if (value := getattr(args, key, 1)) != 1},
                             **({'experimental_matrix': matrix_input, 'qualified_matrix': qualified} if matrix_input is not None else {}))
     receipt['manifest_sha256'] = __import__('hashlib').sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     receipts = work / 'receipts'
@@ -88,6 +89,8 @@ def main() -> None:
     parser.add_argument('--branch', help='staging branch name; default hfqa-staging-<job>')
     parser.add_argument('--upload', action='store_true', help='stage the validated shards on the Hub (needs HF_TOKEN)')
     parser.add_argument('--keep-shards', action='store_true')
+    parser.add_argument('--threads', type=int, default=1, help='quantization threads (GitHub runner: its CPU count)')
+    parser.add_argument('--connections', type=int, default=1, help='parallel range requests to the source (at most 16)')
     parser.add_argument('--experimental-matrix', type=Path, help='local verified matrix for an isolated no-upload proof')
     parser.add_argument('--experimental-matrix-evidence', type=Path, help='JSON provenance for the experimental matrix')
     parser.add_argument('--qualified-stream-matrix', action='store_true',
