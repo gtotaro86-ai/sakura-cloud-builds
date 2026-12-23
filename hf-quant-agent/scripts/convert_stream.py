@@ -108,6 +108,7 @@ def patch_writer(llama: Path, shards: Shards):
                 info.tensor = None
             fout.flush()
             os.fsync(fout.fileno())
+            fout.close()  # an unlinked file keeps its disk space while it is open; three parts together filled the runner (run 51419556694)
             shards.finished(Path(fout.name))
         self.state = gguf_writer.WriterState.WEIGHTS
 
