@@ -1,0 +1,38 @@
+name: One-off NemoChonk KL comparison
+# Nur lesend: keine Secrets, kein Upload zu Hugging Face.
+'on':
+  push:
+    branches: [check-agent-venus-convert]
+permissions:
+  contents: read
+jobs:
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+      - run: bash check/kl.sh ref
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: kl-base, path: base/, retention-days: 3, if-no-files-found: error}
+  quant:
+    needs: ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: unsloth-UD-Q2_K_XL, repo: unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF, file: NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf}
+          - {name: Maya-S, repo: peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF, file: Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf}
+          - {name: Me-Daniel-36.3, repo: Me-Daniel/NemoChonk-Nano-95B-A7B-Preview-GGUF, file: NemoChonk-Nano-95B-A7B-Preview-36.3G-DMix-IQ3_XXS.gguf}
+          - {name: Me-Daniel-41.4, repo: Me-Daniel/NemoChonk-Nano-95B-A7B-Preview-GGUF, file: NemoChonk-Nano-95B-A7B-Preview-41.4G-DMix-Q3_K_S.gguf}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: kl-base, path: base}
+      - run: bash check/kl.sh quant ${{ matrix.repo }} ${{ matrix.file }}
