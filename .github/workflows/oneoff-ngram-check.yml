@@ -1,0 +1,16 @@
+name: One-off n-gram table comparison
+# Nur lesend: keine Secrets, kein Upload.
+'on':
+  push:
+    branches: [check-agent-venus-convert]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: pip install --quiet --break-system-packages numpy && python3 check/compare.py
