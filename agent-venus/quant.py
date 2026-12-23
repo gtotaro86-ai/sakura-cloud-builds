@@ -117,16 +117,23 @@ def quant(a):
     for p in src: patch(p, 2, total)
     log('Tensoren ohne Tabelle', total)
     opt = ['--imatrix', a.imatrix, '--exclude-weights', 'ple_conv1d'] if a.imatrix else []
+    # kleine, empfindliche Tensoren genauer; der MTP-Block hat keine imatrix-Daten
+    for rule in a.rules.split(): opt += ['--tensor-type', rule]
     text = run([rt / 'llama-quantize', '--keep-split', '--max-buffer-size', '3000', *opt, src[0], w / f'{a.stem}.gguf', a.type, os.cpu_count()], f'quantize-{a.type}', env=env)
     miss = re.search(r'(\d+) quantizable tensors have no imatrix data', text)
     if miss: print('\n'.join(l for l in text.splitlines() if 'imatrix' in l)[:3000])
     if a.imatrix and miss and int(miss.group(1)) > a.max_missing: sys.exit(f'{miss.group(1)} Tensoren ohne imatrix')
     for p in src: p.unlink()
+    Path('names.json').write_text(json.dumps(sorted(names)))
+
+
+def merge(a):
+    rt = Path(a.rt).resolve(); env = clean_env(rt); w = Path(a.work); names = set(json.loads(Path('names.json').read_text())); total = len(names)
     for i in (1, 2):
         o = w / f'{a.stem}-0000{i}-of-00002.gguf'; patch(o, 3, total + 1); o.rename(w / f'{a.stem}-0000{i}-of-00003.gguf')
     part3 = w / f'{a.stem}-00003-of-00003.gguf'; os.replace(a.table, part3)
     final = Path(f'{a.stem}.gguf')
-    run([rt / 'llama-gguf-split', '--merge', w / f'{a.stem}-00001-of-00003.gguf', final], f'merge-{a.type}', env=env)
+    run([rt / 'llama-gguf-split', '--merge', w / f'{a.stem}-00001-of-00003.gguf', final], f'merge', env=env)
     for p in w.glob('*.gguf'): p.unlink()
     got = header(final)['tensors']
     if set(got) != names | {'per_layer_token_embd.weight'}: sys.exit('Tensorliste stimmt nicht')
@@ -138,6 +145,9 @@ def test(a):
     for q, want in (('The capital of France is', 'Paris'), ('Die Hauptstadt von Deutschland ist', 'Berlin'), ('def add(a, b):\n    """Return the sum of a and b."""\n    return', 'a + b')):
         text = run([rt / 'llama-completion', '-m', a.file, '-p', q, '-n', '16', '--temp', '0', '-c', '512', '-ngl', '0', '-t', os.cpu_count(), '--no-repack', '-no-cnv', '--no-warmup'], f'test{len(res)}', timeout=5400, env=env)
         tail = text.split(q, 1)[-1][:300]; ok = want in tail; res.append(ok); log('Test', repr(q), 'ok' if ok else 'FALSCH', repr(tail[:120]))
+    if a.chat:  # nur zur Ansicht, blockiert nichts
+        r = subprocess.run([rt / 'llama-completion', '-m', a.file, '--jinja', '-cnv', '-st', '-p', 'Was ist 17 mal 23? Antworte kurz auf Deutsch.', '-n', '300', '--temp', '0', '-c', '1024', '-ngl', '0', '-t', str(os.cpu_count()), '--no-repack', '--no-warmup'], capture_output=True, text=True, errors='replace', env=env, stdin=subprocess.DEVNULL)
+        log('Chat-Test', r.returncode, '391' in r.stdout, repr(r.stdout[-900:]))
     if not all(res): sys.exit('Testausgabe nicht plausibel, kein Upload')
 
 
@@ -164,13 +174,89 @@ def publish(a):
     log('veroeffentlicht und geprueft', a.file, size, digest)
 
 
+NOTE = {'Q4_K_M': 'Best quality of this set', 'IQ3_XXS': 'Smaller, for less memory', 'IQ2_XS': 'Smallest, clearly lossier'}
+
+
+def card(a):
+    from huggingface_hub import HfApi
+    api = HfApi(token=os.environ['HF_TOKEN'].strip()); api.create_repo(a.repo, repo_type='model', private=False, exist_ok=True)
+    files = {x.rfilename: x for x in api.model_info(a.repo, files_metadata=True).siblings if x.rfilename.endswith('.gguf')}
+    if a.final and not any('mmproj' not in f for f in files): sys.exit('keine Quantisierung vorhanden')
+    head = '''---
+license: apache-2.0
+base_model: inclusionAI/Agent-Venus-35BA3B
+base_model_relation: quantized
+pipeline_tag: image-text-to-text
+library_name: gguf
+tags:
+- gguf
+- llama.cpp
+- imatrix
+- agent
+---
+
+# Sakura Agent-Venus 35BA3B · GGUF
+'''
+    if not a.final:
+        body = '\n**This repository is still being filled.** Files appear as soon as they pass their test.\n'
+    else:
+        rows = ''
+        for f in sorted(files, key=lambda f: -files[f].size):
+            q = next((k for k in NOTE if f.endswith(f'-{k}.gguf')), None)
+            sha = files[f].lfs['sha256'] if isinstance(files[f].lfs, dict) else files[f].lfs.sha256
+            rows += f"| [`{f}`](https://huggingface.co/{a.repo}/blob/main/{f}) | {files[f].size / 1e9:.1f} GB | {NOTE[q] if q else 'Vision projector, needed for images'} | `{sha[:16]}` |\n"
+        first = next(k for k in NOTE if any(f.endswith(f'-{k}.gguf') for f in files))
+        vision = any('mmproj' in f for f in files)
+        body = f'''
+Independent community quantizations of [inclusionAI/Agent-Venus-35BA3B](https://huggingface.co/inclusionAI/Agent-Venus-35BA3B), a multimodal agent model built on Qwen4-35B-A3B. Not an official release of the original authors.
+
+They are standard GGUF files for upstream llama.cpp. Use build b13642 or newer (the build used here).
+
+| File | Size | Use | SHA-256 (start) |
+|---|---:|---|---|
+{rows}
+Full precision: [{a.bf16}](https://huggingface.co/{a.bf16})
+
+## Usage
+
+```bash
+llama-server -hf {a.repo}:{first} --jinja -c 32768
+```
+{'llama.cpp fetches the vision projector automatically with `-hf`.' if vision else ''}
+
+About 11.5 GB of every file is the n-gram table. llama.cpp can read it from disk on demand, so it does not have to fit into memory.
+
+## How the files were made
+
+- Source: our BF16 conversion of the original weights, quantized with the unmodified `llama-quantize` of llama.cpp b13642.
+- Importance matrix: [Unsloth's matrix](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) for the **base model** Qwen4-35B-A3B, not one computed on Agent-Venus. Thanks to Unsloth for publishing it.
+- N-gram table: IQ4_NL in every file. Hyper-connection tensors: Q8_0. The MTP block has no matrix data and stays at Q4_K or better.
+
+## What was tested
+
+Every file generated text on a CPU before upload and had to complete three simple prompts correctly (English, German, Python). The SHA-256 was checked again after the upload.
+
+**Not measured:** KL divergence, benchmarks, tool calling, image input and speed. Results of the original model may not carry over to the small files.
+
+## License
+
+Apache 2.0, as the original model. The weights were changed only by quantization.
+'''
+    api.upload_file(path_or_fileobj=(head + body).encode(), path_in_repo='README.md', repo_id=a.repo, commit_message='Update model card' if a.final else 'Add provisional card')
+    log('Karte geschrieben', list(files))
+
+
 def main():
     p = argparse.ArgumentParser(); s = p.add_subparsers(dest='c', required=True)
     q = s.add_parser('table'); q.add_argument('--src', required=True); q.add_argument('--out', required=True); q.add_argument('--rt', required=True)
     q = s.add_parser('quant')
-    for k in ('type', 'stem', 'table', 'rt'): q.add_argument('--' + k, required=True)
+    for k in ('type', 'stem', 'rt'): q.add_argument('--' + k, required=True)
+    q.add_argument('--rules', default='')
     q.add_argument('--url'); q.add_argument('--local'); q.add_argument('--imatrix'); q.add_argument('--work', default='work'); q.add_argument('--max-missing', type=int, default=0)
-    q = s.add_parser('test'); q.add_argument('--file', required=True); q.add_argument('--rt', required=True)
+    q = s.add_parser('merge'); q.add_argument('--work', default='work')
+    for k in ('stem', 'table', 'rt'): q.add_argument('--' + k, required=True)
+    q = s.add_parser('card'); q.add_argument('--repo', required=True); q.add_argument('--bf16', required=True); q.add_argument('--final', action='store_true')
+    q = s.add_parser('test'); q.add_argument('--chat', action='store_true'); q.add_argument('--file', required=True); q.add_argument('--rt', required=True)
     q = s.add_parser('publish'); q.add_argument('--file', required=True); q.add_argument('--repo', required=True)
     a = p.parse_args(); globals()[a.c](a)
 

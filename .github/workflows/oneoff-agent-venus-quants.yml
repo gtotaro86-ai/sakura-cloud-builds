@@ -1,0 +1,120 @@
+name: One-off Agent-Venus 35B quants
+# Quantisiert, testet und veroeffentlicht. Der Hub-Schluessel ist nur in den Upload-Schritten sichtbar.
+'on':
+  push:
+    branches: [agent-venus-quants]
+permissions:
+  contents: read
+concurrency:
+  group: agent-venus-quants
+  cancel-in-progress: false
+env:
+  SRC: https://huggingface.co/webmp3/Sakura-Agent-Venus-35BA3B-BF16-GGUF/resolve/main/Sakura-Agent-Venus-35BA3B-BF16
+  BF16: webmp3/Sakura-Agent-Venus-35BA3B-BF16-GGUF
+  REPO: webmp3/Sakura-Agent-Venus-35BA3B-GGUF
+  STEM: Sakura-Agent-Venus-35BA3B
+  RT_URL: https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-ubuntu-x64.tar.gz
+  RT: llama-b13642
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  HF_HUB_DISABLE_PROGRESS_BARS: '1'
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0 hf-xet==1.7.0
+      - run: python3 agent-venus/quant.py card --repo "$REPO" --bf16 "$BF16"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  table:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          pip install --quiet --break-system-packages numpy
+          curl -fsSL --retry 5 "$RT_URL" | tar xz
+          curl -fL -sS --retry 8 --retry-all-errors -C - -o t.gguf "$SRC-00003-of-00003.gguf"
+          python3 -u agent-venus/quant.py table --src t.gguf --out table.gguf --rt "$RT"
+          ls -l table.gguf
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: table, path: table.gguf, retention-days: 2, compression-level: 0, if-no-files-found: error}
+  vision:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: b580dc116e822c85138c7dfcfc396ec60645cb23, path: llama, persist-credentials: false}
+      - run: |
+          set -euo pipefail
+          V=$(grep -hoE '^transformers==[0-9][0-9a-z.]*' llama/requirements/requirements-convert_legacy_llama.txt | head -n 1 || true)
+          python3 -m venv v
+          v/bin/pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          v/bin/pip install --quiet numpy sentencepiece "${V:-transformers==4.57.6}" protobuf safetensors requests pillow huggingface_hub hf-xet
+          v/bin/python llama/convert_hf_to_gguf.py --remote --mmproj --outtype f16 --outfile "mmproj-$STEM-F16.gguf" inclusionAI/Agent-Venus-35BA3B 2>&1 | tail -15
+          ls -l *.gguf; test "$(ls *.gguf | wc -l)" = 1
+          mv *.gguf "mmproj-$STEM-F16.gguf" 2>/dev/null || true
+          test "$(stat -c %s "mmproj-$STEM-F16.gguf")" -gt 500000000
+          pip install --quiet --break-system-packages huggingface_hub==2.3.0 hf-xet==1.7.0
+      - run: python3 -u agent-venus/quant.py publish --file "mmproj-$STEM-F16.gguf" --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  quant:
+    needs: table
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [Q4_K_M, IQ3_XXS, IQ2_XS]
+    name: ${{ matrix.type }}
+    env:
+      TYPE: ${{ matrix.type }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Quantisieren
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 "$RT_URL" | tar xz
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          df -h / | tail -1
+          python3 -u agent-venus/quant.py quant --type "$TYPE" --stem "$STEM-$TYPE" --rt "$RT" --url "$SRC" --imatrix imatrix.gguf --max-missing 20 --rules 'hc_=q8_0 beta_alpha=q8_0 blk\.40\.=q4_k'
+          df -h / | tail -1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: table}
+      - name: Zusammenfuegen und testen
+        run: |
+          set -euo pipefail
+          python3 -u agent-venus/quant.py merge --stem "$STEM-$TYPE" --table table.gguf --rt "$RT"
+          python3 -u agent-venus/quant.py test --chat --file "$STEM-$TYPE.gguf" --rt "$RT"
+          pip install --quiet --break-system-packages huggingface_hub==2.3.0 hf-xet==1.7.0
+      - name: Veroeffentlichen
+        run: python3 -u agent-venus/quant.py publish --file "$STEM-$TYPE.gguf" --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: "logs-${{ matrix.type }}", path: "*.log", if-no-files-found: ignore}
+  finish:
+    needs: [quant, vision]
+    if: ${{ !cancelled() && needs.quant.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0 hf-xet==1.7.0
+      - run: python3 agent-venus/quant.py card --final --repo "$REPO" --bf16 "$BF16"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
