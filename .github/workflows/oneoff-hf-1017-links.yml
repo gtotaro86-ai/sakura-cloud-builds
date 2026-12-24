@@ -10,27 +10,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
-      - env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
+      - run: |
           python3 - <<'PY'
-          import json, os, re
           from huggingface_hub import HfApi
-          a = HfApi(token=os.environ['HF_TOKEN'].strip()); m = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-Overview'
-          ids = {x.id for x in a.list_models(author='webmp3')}
-          dead = ['webmp3/Sakura-DeepSeek-V4.1-Flash-1017-' + x + '-Engram-Q3_K-GGUF' for x in ('Unsloth-UD-IQ3_XXS', 'Maya-S-IQ2_XXS', 'Maya-XS')]
-          if any(a.repo_exists(d) for d in dead): raise SystemExit('Repo existiert doch')
-          def read(f, rev): return open(a.hf_hub_download(m, f, revision=rev), newline='').read()
-          sha = a.model_info(m).sha; old = read('README.md', sha).splitlines(keepends=True)
-          new = [l for l in old if not (l.startswith('| [') and any(f'https://huggingface.co/{d})' in l for d in dead))]; k = len(old) - len(new)
-          if k != 6: raise SystemExit(f'unerwartete Zeilenzahl {k}')
-          text = ''.join(new)
-          for d in dead: text = re.sub(r'\[([^\]]+)\]\(https://huggingface\.co/' + re.escape(d) + r'[^)]*\)', r'\1 (removed)', text)
-          a.upload_file(path_or_fileobj=text.encode(), path_in_repo='README.md', repo_id=m, parent_commit=sha, commit_message='Remove links to deleted repositories')
-          sha = a.model_info(m).sha; raw = read('catalog.json', sha); data = json.loads(raw)
-          for part in ('revisions', 'main_bytes'):
-              for d in dead: data[part].pop(d, None)
-          a.upload_file(path_or_fileobj=(json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode(), path_in_repo='catalog.json', repo_id=m, parent_commit=sha, commit_message='Remove deleted repositories from the catalog')
-          sha = a.model_info(m).sha; now = read('README.md', sha)
-          print('OUT Zeilen', k, '| gespeichert', now == text, '| tote Links', sorted(set(re.findall(r'huggingface\.co/(webmp3/[\w.-]+)', now)) - ids), '| Katalog', list(json.loads(read('catalog.json', sha))['revisions']))
+          a = HfApi(token=False); O = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-Overview'
+          print('OUT Dateien', a.list_repo_files(O))
+          for i, l in enumerate(open(a.hf_hub_download(O, 'README.md')).read().split('\n')): print(f'OUT {i + 1}|{l[:1200]}')
+          for m in a.list_models(author='webmp3'):
+              try: t = open(a.hf_hub_download(m.id, 'README.md')).read()
+              except Exception: continue
+              for i, l in enumerate(t.split('\n')):
+                  if '1017-Overview' in l: print('OUT verweist:', m.id, i + 1, l[:300])
           PY
