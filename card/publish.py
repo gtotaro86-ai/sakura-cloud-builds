@@ -27,8 +27,9 @@ t = read('main.md').replace('@@TQ@@', note).replace('@@BENCH@@', read('bench.md'
 a.create_commit(M, [Add('README.md', t.encode()), Add('README_zh.md', read('main_zh.md').encode()), Add('assets/sakura-logo.svg', logo)], commit_message='New model card: logo, hardware guide, original benchmarks', parent_commit=head)
 print('OUT Hauptseite', open(a.hf_hub_download(M, 'README.md', revision=a.model_info(M).sha)).read() == t, n, 'Benchmark-Zeilen geprueft')
 if not tq: print('OUT TQ-Datei noch nicht da'); raise SystemExit(0)
+if not a.file_exists(T, 'LICENSE'): a.upload_file(path_or_fileobj=a.hf_hub_download(M, 'LICENSE'), path_in_repo='LICENSE', repo_id=T, commit_message='Add license'); print('OUT Lizenz ergaenzt')
 head, f = gg(T); old = open(a.hf_hub_download(T, 'README.md', revision=head)).read(); e = re.search(r'gate ([\d.]+), up ([\d.]+), down ([\d.]+)', old) or re.search(r'TQK7, 1.875 bits \| ([\d.]+) \|\n.*TQK7, 1.875 bits \| ([\d.]+) \|\n.*2.125 bits \| (\d.\d+)', old)
 t = read('tq.md').replace('@@BENCH@@', read('bench.md'))
 for k, v in {'GB': f'{f[0].size / 1e9:.1f}', 'REPO': T, 'NAME': f[0].rfilename, 'SHA': sha(f[0]), 'GATE': e[1], 'UP': e[2], 'DOWN': e[3].rstrip('.')}.items(): t = t.replace(f'@@{k}@@', v)
 assert '@@' not in t
-a.create_commit(T, [Add('README.md', t.encode()), Add('assets/sakura-logo.svg', logo)], commit_message='New model card: logo, hardware guide, original benchmarks', parent_commit=head); print('OUT TQ-Seite gespeichert')
+a.create_commit(T, [Add('README.md', t.encode()), Add('assets/sakura-logo.svg', logo)], commit_message='New model card: logo, hardware guide, original benchmarks', parent_commit=head); print('OUT TQ-Seite gespeichert', [x.rfilename for x in a.model_info(T).siblings])

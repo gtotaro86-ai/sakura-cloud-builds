@@ -13,7 +13,7 @@ tags:
 - gguf
 - quantization
 - sakura
-- trellis
+- trellis-quantization
 - strix-halo
 - moe
 - agent
