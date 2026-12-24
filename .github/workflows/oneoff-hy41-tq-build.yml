@@ -1,0 +1,70 @@
+name: One-off Hy4.1-flash TQ assembly
+# Setzt die fertigen Experten-Tensoren zusammen, prueft und veroeffentlicht. Der Hub-Schluessel ist nur im Upload-Schritt sichtbar.
+'on':
+  push:
+    branches: [hy41-tq-build]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hy41-tq-build
+  cancel-in-progress: false
+env:
+  EXPERTS_RUN: '51682555185'
+  REPO: webmp3/Sakura-Hy4.1-flash-TQ-GGUF
+  NAME: Sakura-Hy4.1-flash-TQK7-40GB.gguf
+  TABLE_URL: https://huggingface.co/webmp3/Sakura-Hy4.1-flash-GGUF/resolve/main/Sakura-Hy4.1-flash-NGRAM-IQ4_NL.gguf
+  RT_URL: https://github.com/ggml-org/llama.cpp/releases/download/b13683/llama-b13683-bin-ubuntu-x64.tar.gz
+  RT_SHA: 1281913e3e54566a8bb2f2bea9303f9554cabe8139c88d84626abd00757f29c3
+  RT: llama-b13683
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  HF_HUB_DISABLE_PROGRESS_BARS: '1'
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: agentionai/llama.cpp, ref: dc255f2a4b6e4211b555b0c05260b2523281f314, path: fork, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/Xylolabs/Hy4-flash-GGUF/resolve/main/Hy4-flash.imatrix.gguf
+          cmake -S fork -B fork/b -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_EXAMPLES=OFF > /dev/null
+          cmake --build fork/b -j 4 --target ggml-base > /dev/null
+          gcc -O3 -march=x86-64-v3 -mtune=znver3 -ffast-math -fno-finite-math-only -shared -fPIC -Ifork/ggml/include -Ifork/ggml/src hy41/tqfast.c -o libtqfast.so -Lfork/b/bin -lggml-base -lm -Wl,-rpath,"$PWD/fork/b/bin"
+          (cd llama && git apply --whitespace=nowarn ../llama-b13683-tq.patch)
+          cmake -S llama -B llama/b -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_EXAMPLES=OFF > /dev/null
+          cmake --build llama/b -j 4 --target llama-completion > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          df -h / | tail -1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {pattern: hytq-*, path: parts, merge-multiple: true, run-id: "${{ env.EXPERTS_RUN }}", github-token: "${{ github.token }}"}
+      - name: Zusammenbauen
+        run: |
+          set -euo pipefail
+          test "$(ls parts/*.bin | wc -l)" = 123
+          mkdir stats; cp parts/stats-*.json stats/
+          v/bin/python -u hy41/tq.py convert --mode build --rest Q5_K_M --llama llama --rt "$RT" --imatrix imatrix.gguf --parts parts --out "$NAME"
+          rm -rf work parts; df -h / | tail -1
+      - name: Textprobe
+        run: |
+          set -euo pipefail
+          curl -fL -sS --retry 8 --retry-all-errors -C - -o table.gguf "$TABLE_URL"
+          v/bin/python -u hy41/tq.py test --bin llama/b/bin/llama-completion --file "$NAME" --table table.gguf
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - name: Veroeffentlichen
+        run: |
+          h/bin/python -c "import sys; sys.path.insert(0,'hy41'); import quant, os; quant.hub().create_repo(os.environ['REPO'], private=False, exist_ok=True)"
+          h/bin/python -u hy41/quant.py publish --file "$NAME" --repo "$REPO"
+          h/bin/python -u card/publish.py
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
