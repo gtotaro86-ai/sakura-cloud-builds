@@ -1,25 +1,33 @@
-name: One-off dead links of the deleted 1017 repo
+name: One-off remove dead links of the deleted 1017 repo
 'on':
   push:
     branches: [hf-1017-links]
 permissions:
   contents: read
 jobs:
-  show:
+  fix:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - run: |
-          pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
           python3 - <<'PY'
-          import re
+          import os
           from huggingface_hub import HfApi
-          a = HfApi(token=False); P = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-'
-          for m in ('Overview', 'Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 'Maya-XS-Engram-Q3_K-GGUF', 'Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF'):
-              for f in a.list_repo_files(P + m):
-                  if not f.endswith(('.md', '.svg', '.json', '.html', '.txt')): continue
-                  L = open(a.hf_hub_download(P + m, f)).read().split('\n')
-                  hit = [i for i, l in enumerate(L) if re.search(r'Q2_K_XL', l)]
-                  show = sorted({j for i in hit for j in range(max(0, i - 4), min(len(L), i + 4))})
-                  for j in show: print(f'OUT {m[:12]} {f}:{j + 1}{"*" if j in hit else " "}|{L[j][:900]}')
+          a = HfApi(token=os.environ['HF_TOKEN'].strip()); P = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-'
+          row = '| [UD-Q2_K_XL](https://huggingface.co/' + P + 'Unsloth-UD-Q2_K_XL-Engram-Q3_K-GGUF) |'
+          def read(m, rev): return open(a.hf_hub_download(m, 'README.md', revision=rev), newline='').read()
+          for s, n in (('Overview', 2), ('Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 1), ('Maya-XS-Engram-Q3_K-GGUF', 1), ('Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF', 1)):
+              m = P + s; sha = a.model_info(m).sha; old = read(m, sha).splitlines(keepends=True)
+              new = [l for l in old if not l.startswith(row)]
+              if len(old) - len(new) not in (0, n): raise SystemExit(f'{m}: unerwartete Zeilenzahl')
+              if len(old) != len(new):
+                  a.upload_file(path_or_fileobj=''.join(new).encode(), path_in_repo='README.md', repo_id=m, parent_commit=sha, commit_message='Remove link to deleted UD-Q2_K_XL repository')
+              now = read(m, a.model_info(m).sha)
+              print('OUT', s, 'entfernt', len(old) - len(new), '| Rest unveraendert', now == ''.join(new), '| Link noch da', 'UD-Q2_K_XL' in now)
+          ids = {x.id for x in a.list_models(author='webmp3')}
+          import re
+          for x in sorted(set(re.findall(r'huggingface\.co/(webmp3/[\w.-]+)', read(P + 'Overview', 'main'))) - ids): print('OUT weiterer toter Link:', x)
           PY
