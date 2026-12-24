@@ -1,0 +1,40 @@
+name: One-off Windows Vulkan server with trellis types
+'on':
+  push:
+    branches: [win-tq-server]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      VULKAN_VERSION: 1.4.357.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: agentionai/llama.cpp, ref: dc255f2a4b6e4211b555b0c05260b2523281f314, path: fork, persist-credentials: false}
+      - name: Vulkan SDK
+        run: |
+          curl.exe -fL --retry 5 -o $env:RUNNER_TEMP/sdk.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\sdk.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+      - name: Bauen
+        run: |
+          cmake -S fork -B b -G "Visual Studio 17 2022" -A x64 -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build b --config Release -j 4 --target llama-server llama-bench llama-mtmd-cli
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Pruefen und packen
+        run: |
+          mkdir out
+          foreach ($n in 'llama-server','llama-bench','llama-mtmd-cli') { Copy-Item (Get-ChildItem b -Recurse -Filter "$n.exe" | Select-Object -First 1).FullName out }
+          Copy-Item win-tq\start-venus.bat out; Copy-Item fork\LICENSE out\LICENSE-llama.cpp.txt
+          cmd /c "out\llama-server.exe --version 2>&1"
+          cmd /c "out\llama-server.exe --help > help.txt 2>&1"
+          foreach ($o in '--model-ple','--ngram-on-disk','--mmproj','--jinja') { if (-not (Select-String -Path help.txt -SimpleMatch -- $o)) { Write-Error "Option fehlt: $o"; exit 1 } }
+          Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: llama-server-tq-windows-vulkan, path: out, retention-days: 30, if-no-files-found: error}
