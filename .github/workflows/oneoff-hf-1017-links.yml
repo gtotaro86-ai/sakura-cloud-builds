@@ -1,0 +1,25 @@
+name: One-off dead links of the deleted 1017 repo
+'on':
+  push:
+    branches: [hf-1017-links]
+permissions:
+  contents: read
+jobs:
+  show:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: |
+          pip install --quiet --break-system-packages huggingface_hub==2.3.0
+          python3 - <<'PY'
+          import re
+          from huggingface_hub import HfApi
+          a = HfApi(token=False); P = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-'
+          for m in ('Overview', 'Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 'Maya-XS-Engram-Q3_K-GGUF', 'Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF'):
+              for f in a.list_repo_files(P + m):
+                  if not f.endswith(('.md', '.svg', '.json', '.html', '.txt')): continue
+                  L = open(a.hf_hub_download(P + m, f)).read().split('\n')
+                  hit = [i for i, l in enumerate(L) if re.search(r'Q2_K_XL', l)]
+                  show = sorted({j for i in hit for j in range(max(0, i - 4), min(len(L), i + 4))})
+                  for j in show: print(f'OUT {m[:12]} {f}:{j + 1}{"*" if j in hit else " "}|{L[j][:900]}')
+          PY
