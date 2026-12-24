@@ -47,6 +47,7 @@ static float run(work *k, int K, int B, int m, uint16_t *st) {
   for (int t = T-1; t >= 0; t--) { st[t] = bs; if (t) { int r = bs >> K; bs = (k->back[t][r] << hs) | r; } }
   return best; }
 
+int B0 = 24; // schmaler offener Durchgang, er liefert nur die Kandidaten fuer den Ringschluss
 size_t tqfast_row(const float *x, size_t n, int K, int B, int iters, void *out) {
   static _Thread_local work *k; if (!k) k = aligned_alloc(64, (sizeof(work)+63)/64*64);
   uint8_t *o = out; const size_t bs = 2 + 4*K; const int ng = NS >> K;
@@ -57,7 +58,7 @@ size_t tqfast_row(const float *x, size_t n, int K, int B, int iters, void *out) 
       const float id = 1/d;
       for (int t = 0; t < T; t++) { float a = x[4*t]*id, b = x[4*t+1]*id, c = x[4*t+2]*id, e = x[4*t+3]*id;
         for (int j = 0; j < 2048; j++) { float p = CB[2*j], q = CB[2*j+1]; k->A[t][j] = (a-p)*(a-p)+(b-q)*(b-q); k->B[t][j] = (c-p)*(c-p)+(e-q)*(e-q); } }
-      uint16_t s0[T], s1[T], s2[T], *st = s1; run(k, K, B, -1, s0);
+      uint16_t s0[T], s1[T], s2[T], *st = s1; run(k, K, B0, -1, s0);
       const int m1 = s0[T-1] & (ng-1), m2 = s0[0] >> K; float e1 = m1 == m2 ? (memcpy(s1, s0, sizeof s0), 0) : run(k, K, B, m1, s1);
       if (m1 != m2) { if (TAILS > 1 || e1 == FLT_MAX) { float e2 = run(k, K, B, m2, s2); if (e2 < e1) { st = s2; e1 = e2; } } if (e1 == FLT_MAX) { run(k, K, 0, m1, s1); st = s1; } }
       double xc = 0, cc = 0, e = 0; float c[G];
