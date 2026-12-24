@@ -234,11 +234,23 @@ def takeover(a, ggml):
 FTYPE = {'Q2_K': 10, 'Q3_K_M': 12, 'Q4_K_M': 15, 'Q5_K_M': 17, 'Q6_K': 18}
 
 
+def compare_revision():
+    """Hat Tencent seit dem festgelegten Stand etwas geaendert, das ins GGUF eingeht? Texte und Bilder zaehlen nicht."""
+    from huggingface_hub import HfApi
+    api = HfApi(); now = api.model_info(MODEL).sha
+    if now == REV: return
+    old, new = ({f.path: f.blob_id for f in api.list_repo_tree(MODEL, recursive=True, revision=r) if hasattr(f, 'blob_id')} for r in (REV, now))
+    diff = sorted(n for n in set(old) | set(new) if old.get(n) != new.get(n)); log('Original jetzt', now, 'geaendert:', diff)
+    if any(n.endswith(('.safetensors', '.json', '.jinja', '.jsonl', '.txt', '.model', '.tiktoken', '.py')) for n in diff): sys.exit('Das Original hat sich inhaltlich geaendert, bitte pruefen')
+
+
 def convert(a):
     import runpy
     llama = Path(a.llama).resolve(); sys.path[:0] = [str(llama), str(llama / 'gguf-py')]
-    from huggingface_hub import HfApi
-    if HfApi().model_info(MODEL).sha != REV: sys.exit('Das Original hat sich geaendert, bitte pruefen')
+    import huggingface_hub
+    if a.plan: compare_revision()
+    load = huggingface_hub.snapshot_download  # Einstellungen und Tokenizer vom selben festen Stand wie die Gewichte
+    huggingface_hub.snapshot_download = lambda **k: load(**{**k, 'revision': REV})
     ggml = Ggml(a.rt)
     for q in a.type.split(','): ggml.g.ggml_quantize_init(ggml.ids[{'Q2_K': 'q2_k', 'Q6_K': 'q6_k'}.get(q, q.lower()[:4])])
     patch_remote(None if a.plan else Cache(Path(a.work) / 'cache')); takeover(a, ggml)
