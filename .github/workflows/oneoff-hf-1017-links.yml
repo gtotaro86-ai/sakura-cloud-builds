@@ -13,12 +13,9 @@ jobs:
       - run: |
           python3 - <<'PY'
           from huggingface_hub import HfApi
-          a = HfApi(token=False); O = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-Overview'
-          print('OUT Dateien', a.list_repo_files(O))
-          for i, l in enumerate(open(a.hf_hub_download(O, 'README.md')).read().split('\n')): print(f'OUT {i + 1}|{l[:1200]}')
-          for m in a.list_models(author='webmp3'):
-              try: t = open(a.hf_hub_download(m.id, 'README.md')).read()
-              except Exception: continue
-              for i, l in enumerate(t.split('\n')):
-                  if '1017-Overview' in l: print('OUT verweist:', m.id, i + 1, l[:300])
+          a = HfApi(token=False)
+          for m in ('webmp3/Sakura-NemoChonk-Nano-95B-A7B-Preview-GGUF', 'webmp3/Sakura-Sage-A1.5-27B-GGUF', 'webmp3/Sakura-Nemotron-Labs-Cascade-3-30B-A3B-GGUF', 'webmp3/Sakura-Hy4.1-flash-GGUF', 'tencent/Hy4.1-flash'):
+              i = a.model_info(m, files_metadata=True)
+              print('OUT #####', m, [(f.rfilename, round((f.size or 0) / 1e9, 2)) for f in i.siblings if not f.rfilename.endswith('.safetensors')])
+              for l in open(a.hf_hub_download(m, 'README.md')).read().split('\n'): print('OUT |' + l[:1500])
           PY
