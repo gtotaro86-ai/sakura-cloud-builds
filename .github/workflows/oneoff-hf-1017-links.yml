@@ -12,10 +12,11 @@ jobs:
       - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
       - run: |
           python3 - <<'PY'
+          import json
           from huggingface_hub import HfApi
           a = HfApi(token=False)
-          for m in ('webmp3/Sakura-NemoChonk-Nano-95B-A7B-Preview-GGUF', 'webmp3/Sakura-Sage-A1.5-27B-GGUF', 'webmp3/Sakura-Nemotron-Labs-Cascade-3-30B-A3B-GGUF', 'webmp3/Sakura-Hy4.1-flash-GGUF', 'tencent/Hy4.1-flash'):
-              i = a.model_info(m, files_metadata=True)
-              print('OUT #####', m, [(f.rfilename, round((f.size or 0) / 1e9, 2)) for f in i.siblings if not f.rfilename.endswith('.safetensors')])
-              for l in open(a.hf_hub_download(m, 'README.md')).read().split('\n'): print('OUT |' + l[:1500])
+          for m in ('webmp3/Sakura-Agent-Venus-125BA6B-GGUF', 'inclusionAI/Agent-Venus-125BA6B'):
+              i = a.model_info(m, files_metadata=True); print('OUT #####', m, i.sha, [(f.rfilename, f.size) for f in i.siblings if not f.rfilename.endswith('.safetensors')])
+          for l in open(a.hf_hub_download('inclusionAI/Agent-Venus-125BA6B', 'README.md')).read().split('\n'): print('OUT |' + l[:900])
+          print('OUT gen', open(a.hf_hub_download('inclusionAI/Agent-Venus-125BA6B', 'generation_config.json')).read().replace('\n', ' '))
           PY
