@@ -21,6 +21,8 @@ jobs:
           git apply --whitespace=nowarn ../tq-runtime/llama-b13683-tq.patch
           if ($LASTEXITCODE) { exit 1 }
           git status --short
+      - uses: actions/setup-node@{"message":"GitHub
+        with: {node-version: '24', package-manager-cache: false}
       - name: Web-Oberflaeche
         working-directory: fork/ui/apps/chat
         env:
