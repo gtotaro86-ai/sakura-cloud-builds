@@ -126,6 +126,12 @@ def load_imatrix(path):
         counts = t[base + '.counts'].reshape(-1); v = sums.reshape(counts.size, -1)
         res[base] = np.where(counts[:, None] > 0, v / np.maximum(counts[:, None], 1e-30), 1).astype(np.float32)
     if not res: sys.exit('imatrix ist leer')
+    # Der Konverter legt Gewichte mit demselben Eingang zusammen ([a | b]). Aeltere Matrizen kennen nur die Einzelnamen, die Werte gelten fuer beide.
+    new = 0
+    for base in list(res):
+        for old, merged in (('.attn_qkv.weight', '.attn_qkv_gate.weight'), ('.hc_attn_down.weight', '.hc_attn_down_inject.weight'), ('.hc_ffn_down.weight', '.hc_ffn_down_inject.weight'), ('.ssm_beta.weight', '.ssm_beta_alpha.weight')):
+            if base.endswith(old) and base[:-len(old)] + merged not in res: res[base[:-len(old)] + merged] = res[base]; new += 1
+    log(len(res), 'imatrix-Eintraege, davon', new, 'fuer zusammengelegte Gewichte', collections.Counter(re.sub(r'\d+', 'N', b) for b in res))
     return res
 
 
@@ -219,7 +225,7 @@ def plan_types(rt, ggml, head, qtype, imatrix, infos):
         types[m[1]] = ggml.ids[(m[3] or m[2]).lower()]
     if set(types) != set(infos): print(text[-3000:]); sys.exit(f'Plan passt nicht: {len(types)} statt {len(infos)} Tensoren')
     missing = re.findall(r'^.*?:\s{5}(\S+\.weight)$', text, re.M)
-    if missing: log(len(missing), 'Tensoren ohne imatrix:', ' '.join(missing[:60]))
+    if missing: log(len(missing), 'Tensoren ohne imatrix laut llama-quantize')
     return types, missing
 
 
@@ -257,12 +263,14 @@ def takeover(a, ggml, experts=None):
         for f in self.fout: f.close()
         os.truncate(plan, end); log('Modellkopf', len(infos), 'Tensoren', f'{end / 1e9:.1f} GB BF16 ohne Tabelle')
         im = load_imatrix(a.imatrix) if a.imatrix else {}; src = {n: int(t.dtype) for n, t in infos.items()}; shapes = {n: tuple(int(x) for x in t.shape) for n, t in infos.items()}
+        plans = {}
         for q in (a.type.split(',')):
             types, missing = plan_types(a.rt, ggml, plan, q, a.imatrix, infos)
             bad = [n for n in missing if '_exps' in n and int(n.split('.')[1]) < a.trunk]
             if bad: sys.exit(f'Experten ohne imatrix: {bad[:5]}')
             for n in infos:
                 if types[n] != src[n] and n in im and im[n].size != shapes[n][-1] * math.prod(shapes[n][:-2]): sys.exit(f'imatrix passt nicht zu {n}: {im[n].shape} {shapes[n]}')
+            plans[q] = types
             sizes = {n: math.prod(shapes[n][:-1]) * ggml.row(types[n], shapes[n][-1]) for n in infos}
             count = a.parts or PARTS[q]; parts = split(infos, sizes, count)
             per = [sum(sizes[n] for n in p) for p in parts]
@@ -275,8 +283,10 @@ def takeover(a, ggml, experts=None):
             if not names or miss: sys.exit('Scheibenweg fehlt')
             for n in names[:3]:
                 e, x = next(experts.slices(n, shapes[n], Experts.STEP)); buf = open(os.devnull, 'wb')
-                with ThreadPoolExecutor(CPUS) as pool: size = write_tensor(ggml, buf, x.reshape(-1).view(np.uint8), 0, ggml.ids['q2_k'], x.shape, im[n].reshape(shapes[n][0], -1)[:len(x)], pool)
-                log('Probe', n, experts.source(n)[0], x.shape, f'Streuung {x.std():.5f}', size, 'Bytes', rss())
+                for q, t in plans.items():
+                    with ThreadPoolExecutor(CPUS) as pool: size = write_tensor(ggml, buf, x.reshape(-1).view(np.uint8), 0, t[n], x.shape, im[n].reshape(shapes[n][0], -1)[:len(x)], pool)
+                    if size != math.prod(x.shape[:-1]) * ggml.row(t[n], x.shape[-1]): sys.exit(f'{n}: falsche Groesse')
+                log('Probe', n, experts.source(n)[0], x.shape, f'Streuung {x.std():.5f}', [t[n] for t in plans.values()], rss())
         if a.plan and experts:  # jede uebrige Tensorform einmal wirklich umrechnen
             seen = {}
             for n in infos:
@@ -284,7 +294,8 @@ def takeover(a, ggml, experts=None):
             with ThreadPoolExecutor(CPUS) as pool, open(os.devnull, 'wb') as buf:
                 for n in seen.values():
                     raw = np.ascontiguousarray(LazyNumpyTensor.to_eager(infos[n].tensor)).reshape(-1).view(np.uint8); infos[n].tensor = None
-                    if write_tensor(ggml, buf, raw, src[n], types[n], shapes[n], im.get(n), pool) != sizes[n]: sys.exit(f'{n}: falsche Groesse')
+                    for t in plans.values():
+                        if t[n] != src[n] and write_tensor(ggml, buf, raw, src[n], t[n], shapes[n], im.get(n), pool) != math.prod(shapes[n][:-1]) * ggml.row(t[n], shapes[n][-1]): sys.exit(f'{n}: falsche Groesse')
                     del raw
             log(len(seen), 'weitere Tensorformen umgerechnet', rss())
         if a.plan: log('Plan in Ordnung'); sys.stdout.flush(); os._exit(0)
