@@ -1,0 +1,187 @@
+name: One-off Hy4.1-flash quants
+# Q2_K bis Q6_K ohne N-Gram-Tabelle, die Tabelle einmal als eigene Datei. Der Hub-Schluessel ist nur in den Upload-Schritten sichtbar.
+'on':
+  push:
+    branches: [hy41-flash-quants]
+permissions:
+  contents: read
+concurrency:
+  group: hy41-flash-quants
+  cancel-in-progress: false
+env:
+  REPO: webmp3/Sakura-Hy4.1-flash-GGUF
+  STEM: Sakura-Hy4.1-flash
+  RT_URL: https://github.com/ggml-org/llama.cpp/releases/download/b13683/llama-b13683-bin-ubuntu-x64.tar.gz
+  RT_SHA: 1281913e3e54566a8bb2f2bea9303f9554cabe8139c88d84626abd00757f29c3
+  RT: llama-b13683
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  HF_HUB_DISABLE_PROGRESS_BARS: '1'
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/Xylolabs/Hy4-flash-GGUF/resolve/main/Hy4-flash.imatrix.gguf
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - name: Plan aller Groessen pruefen
+        run: v/bin/python -u hy41/quant.py convert --plan --type Q2_K,Q3_K_M,Q4_K_M,Q5_K_M,Q6_K --stem x --rt "$RT" --llama llama --imatrix imatrix.gguf
+  start:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: h/bin/python hy41/quant.py card --repo "$REPO" --stem "$STEM"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  table:
+    needs: start
+    name: N-Gram-Tabelle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/Xylolabs/Hy4-flash-GGUF/resolve/main/Hy4-flash.imatrix.gguf
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - run: v/bin/python -u hy41/quant.py table --out "$STEM-NGRAM-IQ4_NL.gguf" --rt "$RT" --llama llama
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: h/bin/python -u hy41/quant.py publish --file "$STEM-NGRAM-IQ4_NL.gguf" --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  small:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Q2_K, part: 1, parts: 2}
+          - {type: Q2_K, part: 2, parts: 2}
+    name: ${{ matrix.type }} Teil ${{ matrix.part }} von ${{ matrix.parts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/Xylolabs/Hy4-flash-GGUF/resolve/main/Hy4-flash.imatrix.gguf
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - name: Quantisieren
+        run: |
+          set -euo pipefail
+          v/bin/python -u hy41/quant.py convert --type ${{ matrix.type }} --part ${{ matrix.part }} --stem "$STEM-${{ matrix.type }}" --rt "$RT" --llama llama --imatrix imatrix.gguf
+          rm -rf work/cache; df -h / | tail -1; ls -l work
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - name: Veroeffentlichen
+        run: h/bin/python -u hy41/quant.py publish --file work/*.gguf --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  test:
+    needs: [table, small]
+    name: Textprobe Q2_K
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          mkdir m
+          for f in "$STEM-Q2_K-00001-of-00002.gguf" "$STEM-Q2_K-00002-of-00002.gguf" "$STEM-NGRAM-IQ4_NL.gguf"; do
+            curl -fL -sS --retry 8 --retry-all-errors -C - -o "m/$f" "https://huggingface.co/$REPO/resolve/main/$f"
+          done
+          ls -l m; df -h / | tail -1
+          h/bin/python -u hy41/quant.py test --dir m --table "m/$STEM-NGRAM-IQ4_NL.gguf" --rt "$RT"
+  large:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Q3_K_M, part: 1, parts: 2}
+          - {type: Q3_K_M, part: 2, parts: 2}
+          - {type: Q4_K_M, part: 1, parts: 3}
+          - {type: Q4_K_M, part: 2, parts: 3}
+          - {type: Q4_K_M, part: 3, parts: 3}
+          - {type: Q5_K_M, part: 1, parts: 3}
+          - {type: Q5_K_M, part: 2, parts: 3}
+          - {type: Q5_K_M, part: 3, parts: 3}
+          - {type: Q6_K, part: 1, parts: 3}
+          - {type: Q6_K, part: 2, parts: 3}
+          - {type: Q6_K, part: 3, parts: 3}
+    name: ${{ matrix.type }} Teil ${{ matrix.part }} von ${{ matrix.parts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/Xylolabs/Hy4-flash-GGUF/resolve/main/Hy4-flash.imatrix.gguf
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - name: Quantisieren
+        run: |
+          set -euo pipefail
+          v/bin/python -u hy41/quant.py convert --type ${{ matrix.type }} --part ${{ matrix.part }} --stem "$STEM-${{ matrix.type }}" --rt "$RT" --llama llama --imatrix imatrix.gguf
+          rm -rf work/cache; df -h / | tail -1; ls -l work
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - name: Veroeffentlichen
+        run: h/bin/python -u hy41/quant.py publish --file work/*.gguf --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  finish:
+    needs: [test, large]
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: h/bin/python hy41/quant.py card --final --repo "$REPO" --stem "$STEM"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
