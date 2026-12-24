@@ -1,0 +1,251 @@
+name: One-off Agent-Venus 125B quants
+# Q2_K bis Q6_K ohne N-Gram-Tabelle, die Tabelle einmal als eigene Datei. Der Hub-Schluessel ist nur in den Upload-Schritten sichtbar.
+'on':
+  push:
+    branches: [agent-venus-125-quants]
+permissions:
+  contents: read
+concurrency:
+  group: agent-venus-125-quants-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  REPO: webmp3/Sakura-Agent-Venus-125BA6B-GGUF
+  STEM: Sakura-Agent-Venus-125BA6B
+  RT_URL: https://github.com/ggml-org/llama.cpp/releases/download/b13683/llama-b13683-bin-ubuntu-x64.tar.gz
+  RT_SHA: 1281913e3e54566a8bb2f2bea9303f9554cabe8139c88d84626abd00757f29c3
+  RT: llama-b13683
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  HF_HUB_DISABLE_PROGRESS_BARS: '1'
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - name: Plan aller Groessen pruefen
+        run: v/bin/python -u venus125/quant.py convert --plan --type Q2_K,Q3_K_M,Q4_K_M,Q5_K_M,Q6_K --stem x --rt "$RT" --llama llama --imatrix imatrix.gguf
+  start:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: h/bin/python venus125/quant.py card --repo "$REPO" --stem "$STEM"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  table:
+    needs: start
+    name: N-Gram-Tabelle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - id: have
+        run: |
+          code=$(curl -sL -r 0-0 -o /dev/null -w '%{http_code}' "https://huggingface.co/$REPO/resolve/main/$STEM-NGRAM-IQ4_NL.gguf")
+          echo "Datei schon da: $code"; if [ "$code" = 206 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - if: steps.have.outputs.skip != 'true'
+        run: v/bin/python -u venus125/quant.py table --out "$STEM-NGRAM-IQ4_NL.gguf" --rt "$RT" --llama llama
+      - if: steps.have.outputs.skip != 'true'
+        run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - if: steps.have.outputs.skip != 'true'
+        run: h/bin/python -u venus125/quant.py publish --file "$STEM-NGRAM-IQ4_NL.gguf" --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  vision:
+    needs: start
+    name: Bildteil (mmproj)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - id: have
+        run: |
+          code=$(curl -sL -r 0-0 -o /dev/null -w '%{http_code}' "https://huggingface.co/$REPO/resolve/main/mmproj-$STEM-F16.gguf")
+          echo "Datei schon da: $code"; if [ "$code" = 206 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - if: steps.have.outputs.skip != 'true'
+        run: v/bin/python -u venus125/quant.py mmproj --out "mmproj-$STEM-F16.gguf" --llama llama
+      - if: steps.have.outputs.skip != 'true'
+        run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - if: steps.have.outputs.skip != 'true'
+        run: h/bin/python -u venus125/quant.py publish --file "mmproj-$STEM-F16.gguf" --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  small:
+    needs: start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Q2_K, part: 1, parts: 2}
+          - {type: Q2_K, part: 2, parts: 2}
+    name: ${{ matrix.type }} Teil ${{ matrix.part }} von ${{ matrix.parts }}
+    steps:
+      - id: have
+        run: |
+          code=$(curl -sL -r 0-0 -o /dev/null -w '%{http_code}' "https://huggingface.co/$REPO/resolve/main/$STEM-${{ matrix.type }}-0000${{ matrix.part }}-of-0000${{ matrix.parts }}.gguf")
+          echo "Datei schon da: $code"; if [ "$code" = 206 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - if: steps.have.outputs.skip != 'true'
+        name: Quantisieren
+        run: |
+          set -euo pipefail
+          v/bin/python -u venus125/quant.py convert --type ${{ matrix.type }} --part ${{ matrix.part }} --stem "$STEM-${{ matrix.type }}" --rt "$RT" --llama llama --imatrix imatrix.gguf
+          rm -rf work/cache; df -h / | tail -1; ls -l work
+      - if: steps.have.outputs.skip != 'true'
+        run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - if: steps.have.outputs.skip != 'true'
+        name: Veroeffentlichen
+        run: h/bin/python -u venus125/quant.py publish --file work/*.gguf --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  test:
+    needs: [table, small]
+    name: Textprobe Q2_K
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          mkdir m
+          for f in "$STEM-Q2_K-00001-of-00002.gguf" "$STEM-Q2_K-00002-of-00002.gguf" "$STEM-NGRAM-IQ4_NL.gguf"; do
+            curl -fL -sS --retry 8 --retry-all-errors -C - -o "m/$f" "https://huggingface.co/$REPO/resolve/main/$f"
+          done
+          ls -l m; df -h / | tail -1
+          h/bin/python -u venus125/quant.py test --dir m --table "m/$STEM-NGRAM-IQ4_NL.gguf" --rt "$RT"
+  large:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {type: Q3_K_M, part: 1, parts: 2}
+          - {type: Q3_K_M, part: 2, parts: 2}
+          - {type: Q4_K_M, part: 1, parts: 2}
+          - {type: Q4_K_M, part: 2, parts: 2}
+          - {type: Q5_K_M, part: 1, parts: 3}
+          - {type: Q5_K_M, part: 2, parts: 3}
+          - {type: Q5_K_M, part: 3, parts: 3}
+          - {type: Q6_K, part: 1, parts: 3}
+          - {type: Q6_K, part: 2, parts: 3}
+          - {type: Q6_K, part: 3, parts: 3}
+    name: ${{ matrix.type }} Teil ${{ matrix.part }} von ${{ matrix.parts }}
+    steps:
+      - id: have
+        run: |
+          code=$(curl -sL -r 0-0 -o /dev/null -w '%{http_code}' "https://huggingface.co/$REPO/resolve/main/$STEM-${{ matrix.type }}-0000${{ matrix.part }}-of-0000${{ matrix.parts }}.gguf")
+          echo "Datei schon da: $code"; if [ "$code" = 206 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: ggml-org/llama.cpp, ref: d5805a310531ead22814f7be4c148252bb0bcb4b, path: llama, persist-credentials: false}
+      - if: steps.have.outputs.skip != 'true'
+        name: Vorbereiten
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          curl -fsSL --retry 5 -o rt.tgz "$RT_URL"; echo "$RT_SHA  rt.tgz" | sha256sum -c -; tar xzf rt.tgz; rm rt.tgz
+          python3 -m venv v
+          (cd llama/requirements && ../../v/bin/pip install --quiet -r requirements-convert_hf_to_gguf.txt)
+          v/bin/pip install --quiet requests huggingface_hub hf-xet pillow
+          curl -fsSL --retry 5 -o imatrix.gguf https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/imatrix_unsloth.gguf_file
+          sha256sum imatrix.gguf; df -h / | tail -1
+      - if: steps.have.outputs.skip != 'true'
+        name: Quantisieren
+        run: |
+          set -euo pipefail
+          v/bin/python -u venus125/quant.py convert --type ${{ matrix.type }} --part ${{ matrix.part }} --stem "$STEM-${{ matrix.type }}" --rt "$RT" --llama llama --imatrix imatrix.gguf
+          rm -rf work/cache; df -h / | tail -1; ls -l work
+      - if: steps.have.outputs.skip != 'true'
+        run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - if: steps.have.outputs.skip != 'true'
+        name: Veroeffentlichen
+        run: h/bin/python -u venus125/quant.py publish --file work/*.gguf --repo "$REPO"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  finish:
+    needs: [test, large, vision]
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m venv h && h/bin/pip install --quiet huggingface_hub==2.3.0 hf-xet==1.7.0 requests numpy
+      - run: h/bin/python venus125/quant.py card --final --repo "$REPO" --stem "$STEM"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
