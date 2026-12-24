@@ -15,6 +15,17 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {repository: agentionai/llama.cpp, ref: dc255f2a4b6e4211b555b0c05260b2523281f314, path: fork, persist-credentials: false}
+      - name: Web-Oberflaeche
+        working-directory: fork/tools/ui
+        env:
+          LLAMA_BUILD_NUMBER: b11364
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem dist | Select-Object -First 20 Name
       - name: Vulkan SDK
         run: |
           curl.exe -fL --retry 5 -o $env:RUNNER_TEMP/sdk.exe "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
