@@ -1,0 +1,33 @@
+name: One-off delete DeepSeek 1017 UD-Q2_K_XL on Hugging Face
+# Von Giuseppe am 24.12.2026 fuer genau dieses eine Repo freigegeben.
+'on':
+  push:
+    branches: [hf-delete-1017-q2kxl]
+permissions:
+  contents: read
+jobs:
+  delete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          a = HfApi(token=os.environ['HF_TOKEN'].strip()); P = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-'
+          T = P + 'Unsloth-UD-Q2_K_XL-Engram-Q3_K-GGUF'
+          before = {m.id for m in a.list_models(author='webmp3')}
+          if T not in before: raise SystemExit('Ziel nicht gefunden')
+          a.delete_repo(T, repo_type='model')
+          after = {m.id for m in a.list_models(author='webmp3')}
+          print('OUT vorhanden:', a.repo_exists(T), '| entfernt:', sorted(before - after), '| Repos', len(before), '->', len(after))
+          for m in sorted(after):
+              if m.startswith(P): print('OUT noch da:', m)
+          for m in sorted(after):
+              try: text = open(a.hf_hub_download(m, 'README.md')).read()
+              except Exception: continue
+              if T.split('/')[1] in text: print('OUT verlinkt in:', m, text.count(T.split('/')[1]))
+          PY
