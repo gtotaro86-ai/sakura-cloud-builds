@@ -142,6 +142,61 @@ def write_tensor(ggml, out, raw, src, dst, shape, im, pool):
 
 
 # ---------- Modell ----------
+class Experts:
+    """Experten-Tensoren in Scheiben. Als Ganzes braucht der Konverter dafuer ueber 10 GB, mehr als ein Runner uebrig hat.
+
+    Merkt sich, aus welchem Original der Konverter einen Experten-Tensor macht. Beim Schreiben laeuft jede Scheibe durch dieselbe
+    Konverterfunktion (modify_tensors) wie sonst der ganze Tensor."""
+    STEP = 32
+
+    def __init__(self, cls):
+        self.whole, self.single = {}, {}; self.orig = orig = cls.modify_tensors; me = self
+        def modify(model, data, name, bid):
+            m = re.search(r'mlp\.experts\.(\d+)\.(gate|up|down)_proj\.weight$', name)
+            if m: me.single.setdefault((bid, m[2]), {})[int(m[1])] = me.remote(model, name)
+            for new, t in orig(model, data, name, bid):
+                if not m and new.endswith('_exps.weight') and '.experts.' in name:
+                    r = me.remote(model, name)  # beim MTP-Block ruft sich die Funktion mit neuem Namen selbst auf, dann gilt der aeussere Name
+                    if r is not None: me.whole[new] = (model, name, bid, r)
+                yield new, t
+        cls.modify_tensors = modify
+
+    @staticmethod
+    def remote(model, name):
+        get = model.model_tensors.get(name); t = get() if get else None
+        args = getattr(t, '_args', ()) if t is not None else ()
+        return args[0] if args and hasattr(args[0], 'offset_start') else None
+
+    def source(self, n):
+        m = re.match(r'blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight$', n)
+        if not m: return None
+        one = self.single.get((int(m[1]), m[2]))
+        if one: return None if None in one.values() else ('einzeln', [one[i] for i in range(len(one))])
+        w = self.whole.get(n); return ('gestapelt', w) if w and w[3] is not None else None
+
+    def slices(self, n, shape, limit=None):
+        """Liefert (erster Experte, F32-Werte [Experten, Zeilen, Spalten])."""
+        import torch
+        from gguf.utility import SafetensorRemote as S
+        kind, src = self.source(n); dt = {'BF16': torch.bfloat16, 'F16': torch.float16, 'F32': torch.float32}
+        def load(r, start, size, sh): return torch.frombuffer(bytearray(S.get_data_by_range(r.url, r.offset_start + start, size)), dtype=dt[r.dtype]).reshape(sh).to(torch.float32)
+        for e in range(0, limit or shape[0], self.STEP):
+            k = min(self.STEP, shape[0] - e)
+            if kind == 'einzeln': t = torch.stack([load(r, 0, r.size, tuple(r.shape)) for r in src[e:e + k]])
+            else:
+                model, name, bid, r = src
+                if r.shape[0] != shape[0]: raise ValueError(f'{name}: {r.shape} passt nicht zu {shape}')
+                per = r.size // shape[0]; part = load(r, e * per, k * per, (k, *r.shape[1:]))
+                t = dict(self.orig(model, part, name, bid))[n]; del part
+            if tuple(t.shape) != (k, *shape[1:]): raise ValueError(f'{n}: Scheibe {tuple(t.shape)} statt {(k, *shape[1:])}')
+            yield e, np.ascontiguousarray(t.numpy())
+
+
+def rss():
+    import resource
+    return f'{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB RAM hoechstens'
+
+
 def clean_env(rt): return {'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', '/tmp'), 'LD_LIBRARY_PATH': str(Path(rt).resolve())}
 
 
@@ -166,7 +221,7 @@ def split(infos, sizes, count):
     return parts
 
 
-def takeover(a, ggml):
+def takeover(a, ggml, experts=None):
     """Haengt sich an die Stelle, an der der Konverter alle Tensoren kennt, aber noch keine Gewichte gelesen hat."""
     from gguf import gguf_writer as gw
     from gguf import GGMLQuantizationType as T
@@ -204,6 +259,14 @@ def takeover(a, ggml):
             log(q, f'{sum(per) / 1e9:.1f} GB in {len(parts)} Teilen', [f'{x / 1e9:.1f}' for x in per], collections.Counter(types.values()))
             if len(parts) != count or max(per) > MAX_PART: sys.exit('Aufteilung passt nicht')
         plan.unlink()
+        if a.plan and experts:
+            names = [n for n in infos if n.endswith('_exps.weight')]; miss = [n for n in names if not experts.source(n)]
+            log(len(names), 'Experten-Tensoren, davon ohne Scheibenweg:', miss[:5])
+            if not names or miss: sys.exit('Scheibenweg fehlt')
+            for n in names[:3]:
+                e, x = next(experts.slices(n, shapes[n], Experts.STEP)); buf = open(os.devnull, 'wb')
+                with ThreadPoolExecutor(CPUS) as pool: size = write_tensor(ggml, buf, x.reshape(-1).view(np.uint8), 0, ggml.ids['q2_k'], x.shape, im[n].reshape(shapes[n][0], -1)[:len(x)], pool)
+                log('Probe', n, experts.source(n)[0], x.shape, f'Streuung {x.std():.5f}', size, 'Bytes', rss())
         if a.plan: log('Plan in Ordnung'); sys.stdout.flush(); os._exit(0)
         for n, t in infos.items(): t.dtype, t.nbytes = T(types[n]), sizes[n]
         self.kv_data[0].pop('general.file_type', None)
@@ -215,17 +278,26 @@ def takeover(a, ggml):
         out = self.fout[i]; todo = list(parts[i]); t0 = time.time(); done = 0
 
         def fetch(n):
+            if experts and types[n] != src[n] and experts.source(n): parts[i][n].tensor = None; return None
             x = LazyNumpyTensor.to_eager(parts[i][n].tensor); parts[i][n].tensor = None
             return np.ascontiguousarray(x).reshape(-1).view(np.uint8)
         with ThreadPoolExecutor(1) as ahead, ThreadPoolExecutor(CPUS) as pool:
             nxt = ahead.submit(fetch, todo[0])
             for k, n in enumerate(todo):
                 raw = nxt.result(); nxt = ahead.submit(fetch, todo[k + 1]) if k + 1 < len(todo) else None
-                if types[n] == src[n]: out.write(raw); size = raw.nbytes
+                if raw is None:
+                    size, it = 0, experts.slices(n, shapes[n]); weights = im[n].reshape(shapes[n][0], -1) if n in im else None
+                    with ThreadPoolExecutor(1) as one:  # die naechste Scheibe laden, waehrend die aktuelle umgerechnet wird
+                        cur = next(it, None)
+                        while cur is not None:
+                            f = one.submit(next, it, None); e, x = cur
+                            size += write_tensor(ggml, out, x.reshape(-1).view(np.uint8), 0, types[n], x.shape, None if weights is None else weights[e:e + len(x)], pool)
+                            del x; cur = f.result()
+                elif types[n] == src[n]: out.write(raw); size = raw.nbytes
                 else: size = write_tensor(ggml, out, raw, src[n], types[n], shapes[n], im.get(n), pool)
                 if size != sizes[n]: sys.exit(f'{n}: {size} statt {sizes[n]} Bytes')
                 self.write_padding(out, size); done += size
-                if k % 20 == 0 or raw.nbytes > 1e9: log(f'[{k + 1}/{len(todo)}]', n, f'{done / per[i] * 100:.0f} %', f'{time.time() - t0:.0f}s')
+                if k % 20 == 0 or raw is None: log(f'[{k + 1}/{len(todo)}]', n, f'{done / per[i] * 100:.0f} %', f'{time.time() - t0:.0f}s', rss())
                 del raw
         out.flush(); out.close(); log('Teil fertig', names[i], names[i].stat().st_size); sys.stdout.flush(); os._exit(0)
     W.write_header_to_file = go
@@ -253,7 +325,9 @@ def convert(a):
     huggingface_hub.snapshot_download = lambda **k: load(**{**k, 'revision': REV})
     ggml = Ggml(a.rt)
     for q in a.type.split(','): ggml.g.ggml_quantize_init(ggml.ids[{'Q2_K': 'q2_k', 'Q6_K': 'q6_k'}.get(q, q.lower()[:4])])
-    patch_remote(None if a.plan else Cache(Path(a.work) / 'cache')); takeover(a, ggml)
+    patch_remote(Cache(Path(a.work) / 'cache', ahead=0 if a.plan else 6))
+    from conversion.hy_v4_flash import HYV4FlashModel
+    takeover(a, ggml, Experts(HYV4FlashModel))
     sys.argv = ['convert_hf_to_gguf.py', '--remote', '--no-ple', '--outtype', 'bf16', '--outfile', str(Path(a.work) / 'x.gguf'), MODEL]
     runpy.run_path(str(llama / 'convert_hf_to_gguf.py'), run_name='__main__'); sys.exit('Konverter endete ohne Ausgabe')
 
