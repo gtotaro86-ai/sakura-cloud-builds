@@ -14,20 +14,39 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 - <<'PY'
-          import os
+          import json, os, re
           from huggingface_hub import HfApi
           a = HfApi(token=os.environ['HF_TOKEN'].strip()); P = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-'
-          row = '| [UD-Q2_K_XL](https://huggingface.co/' + P + 'Unsloth-UD-Q2_K_XL-Engram-Q3_K-GGUF) |'
-          def read(m, rev): return open(a.hf_hub_download(m, 'README.md', revision=rev), newline='').read()
-          for s, n in (('Overview', 2), ('Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 1), ('Maya-XS-Engram-Q3_K-GGUF', 1), ('Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF', 1)):
-              m = P + s; sha = a.model_info(m).sha; old = read(m, sha).splitlines(keepends=True)
-              new = [l for l in old if not l.startswith(row)]
-              if len(old) - len(new) not in (0, n): raise SystemExit(f'{m}: unerwartete Zeilenzahl')
-              if len(old) != len(new):
-                  a.upload_file(path_or_fileobj=''.join(new).encode(), path_in_repo='README.md', repo_id=m, parent_commit=sha, commit_message='Remove link to deleted UD-Q2_K_XL repository')
-              now = read(m, a.model_info(m).sha)
-              print('OUT', s, 'entfernt', len(old) - len(new), '| Rest unveraendert', now == ''.join(new), '| Link noch da', 'UD-Q2_K_XL' in now)
           ids = {x.id for x in a.list_models(author='webmp3')}
-          import re
-          for x in sorted(set(re.findall(r'huggingface\.co/(webmp3/[\w.-]+)', read(P + 'Overview', 'main'))) - ids): print('OUT weiterer toter Link:', x)
+          dead = [P + f'Unsloth-UD-{q}-Engram-Q3_K-GGUF' for q in ('IQ1_S', 'IQ3_S')]
+          if any(d in ids or a.repo_exists(d) for d in dead): raise SystemExit('Repo existiert doch')
+          def read(m, f, rev): return open(a.hf_hub_download(m, f, revision=rev), newline='').read()
+          rows = tuple(f'| [UD-{q}](https://huggingface.co/{d}) |' for q, d in zip(('IQ1_S', 'IQ3_S'), dead))
+          def put(m, f, text, sha, msg): a.upload_file(path_or_fileobj=text.encode(), path_in_repo=f, repo_id=m, parent_commit=sha, commit_message=msg)
+          for s, n in (('Overview', 4), ('Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 2), ('Maya-XS-Engram-Q3_K-GGUF', 2), ('Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF', 2)):
+              m = P + s; sha = a.model_info(m).sha; old = read(m, 'README.md', sha).splitlines(keepends=True)
+              new = [l for l in old if not l.startswith(rows)]; k = len(old) - len(new)
+              if k not in (0, n): raise SystemExit(f'{m}: unerwartete Zeilenzahl {k}')
+              if k: put(m, 'README.md', ''.join(new), sha, 'Remove links to deleted repositories')
+              now = read(m, 'README.md', a.model_info(m).sha)
+              gone = {x for x in re.findall(r'huggingface\.co/(webmp3/[\w.-]+)', now)} - ids
+              print('OUT', s, 'entfernt', k, '| Rest unveraendert', now == ''.join(new), '| tote Links', sorted(gone))
+          m = P + 'Overview'; sha = a.model_info(m).sha; raw = read(m, 'catalog.json', sha); data = json.loads(raw); cut = []
+          def clean(o, path=''):
+              if isinstance(o, dict):
+                  for k in list(o):
+                      if k.startswith('webmp3/') and k not in ids:
+                          if a.repo_exists(k): raise SystemExit(k)
+                          cut.append((path, k)); del o[k]
+                      else: clean(o[k], path + '/' + k)
+              elif isinstance(o, list):
+                  for x in o: clean(x, path + '[]')
+          clean(data)
+          text = json.dumps(data, indent=2, ensure_ascii=False) + ('\n' if raw.endswith('\n') else '')
+          same = json.dumps(json.loads(raw), indent=2, ensure_ascii=False) + ('\n' if raw.endswith('\n') else '') == raw
+          if cut: put(m, 'catalog.json', text, sha, 'Remove deleted repositories from the catalog')
+          now = read(m, 'catalog.json', a.model_info(m).sha)
+          print('OUT catalog Format gleich', same, '| gespeichert', now == text)
+          for c in cut: print('OUT catalog gestrichen', *c)
+          for l in now.split('\n'): print('OUT cat|' + l[:200])
           PY
