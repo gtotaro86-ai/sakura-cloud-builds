@@ -1,4 +1,4 @@
-name: TQ runtime: Windows Vulkan server on current llama.cpp
+name: TQ runtime Windows Vulkan server on current llama.cpp
 'on':
   push:
     branches: [tq-runtime]
