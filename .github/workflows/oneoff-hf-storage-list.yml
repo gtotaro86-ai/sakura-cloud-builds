@@ -1,0 +1,26 @@
+name: One-off list Hugging Face storage (read only)
+'on':
+  push:
+    branches: [hf-storage-list]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: |
+          pip install --quiet --break-system-packages huggingface_hub==2.3.0
+          python3 - <<'PY'
+          from huggingface_hub import HfApi
+          a = HfApi(token=False); rows = []
+          for kind, it in (('model', a.list_models(author='webmp3')), ('dataset', a.list_datasets(author='webmp3'))):
+              for m in it:
+                  i = (a.model_info if kind == 'model' else a.dataset_info)(m.id, files_metadata=True)
+                  now = sum(s.size or 0 for s in i.siblings or [])
+                  try: used = (a.model_info if kind == 'model' else a.dataset_info)(m.id, expand=['usedStorage']).used_storage or 0
+                  except Exception as e: used = 0
+                  rows.append((max(used, now), now, i.downloads or 0, str(i.last_modified)[:10], kind, m.id))
+          for u, n, d, t, k, x in sorted(rows, reverse=True): print(f'ROW|{u/1e9:.1f}|{n/1e9:.1f}|{d}|{t}|{k}|{x}')
+          print(f'ROW|SUMME {sum(r[0] for r in rows)/1e9:.0f} GB belegt, {sum(r[1] for r in rows)/1e9:.0f} GB aktuelle Dateien, {len(rows)} Repos')
+          PY
