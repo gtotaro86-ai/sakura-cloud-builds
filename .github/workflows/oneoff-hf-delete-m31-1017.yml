@@ -1,0 +1,36 @@
+name: One-off delete MiniMax-M3.1-Flash and DeepSeek 1017 on Hugging Face
+# Von Giuseppe am 24.12.2026 fuer genau diese sechs Repos freigegeben.
+'on':
+  push:
+    branches: [hf-delete-m31-1017]
+permissions:
+  contents: read
+jobs:
+  delete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          a = HfApi(token=os.environ['HF_TOKEN'].strip()); S = 'webmp3/Sakura-'
+          T = [S + x for x in ('MiniMax-M3.1-Flash-Q2_K-GGUF', 'MiniMax-M3.1-Flash-Q3_K_M-GGUF', 'MiniMax-M3.1-Flash-Q4_K_M-GGUF',
+               'DeepSeek-V4.1-Flash-1017-Unsloth-UD-IQ3_XXS-Engram-Q3_K-GGUF', 'DeepSeek-V4.1-Flash-1017-Maya-S-IQ2_XXS-Engram-Q3_K-GGUF', 'DeepSeek-V4.1-Flash-1017-Maya-XS-Engram-Q3_K-GGUF')]
+          before = {m.id for m in a.list_models(author='webmp3')}
+          if not set(T) <= before: raise SystemExit(f'nicht gefunden: {set(T) - before}')
+          for t in T: a.delete_repo(t, repo_type='model')
+          after = {m.id for m in a.list_models(author='webmp3')}
+          print('OUT entfernt', len(before - after), 'genau die freigegebenen:', before - after == set(T), '| Repos', len(after))
+          for m in sorted(after):
+              if any(k in m for k in ('MiniMax', '1017', '1214')): print('OUT noch da:', m)
+          names = [t.split('/')[1] for t in T]
+          for m in sorted(after):
+              for f in a.list_repo_files(m):
+                  if f not in ('README.md', 'README_zh.md', 'catalog.json'): continue
+                  for i, l in enumerate(open(a.hf_hub_download(m, f)).read().split('\n')):
+                      if any(n in l for n in names): print(f'OUT link {m} {f}:{i + 1}|{l[:420]}')
+          PY
