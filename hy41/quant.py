@@ -130,6 +130,7 @@ def write_tensor(ggml, out, raw, src, dst, shape, im, pool):
     """shape in numpy-Reihenfolge (..., Zeilen, Spalten). Zeilen verschiedener Experten kommen nie in denselben Block."""
     cols = shape[-1]; rows = math.prod(shape[:-1]); per = shape[-2] if len(shape) > 1 else 1; rs = ggml.row(src, cols); mv = memoryview(raw)
     if len(mv) != rows * rs: raise ValueError(f'Laenge {len(mv)} statt {rows * rs}')
+    if im is not None: im = im.reshape(rows // per, cols)  # 3D-Tensoren ohne Experten (attn_k_b, attn_v_b) haben nur einen Zaehler
     step = max(1, (4 << 20) // cols); jobs = []
     for e in range(rows // per):
         w = None if im is None else np.ascontiguousarray(im[e])
@@ -267,6 +268,16 @@ def takeover(a, ggml, experts=None):
                 e, x = next(experts.slices(n, shapes[n], Experts.STEP)); buf = open(os.devnull, 'wb')
                 with ThreadPoolExecutor(CPUS) as pool: size = write_tensor(ggml, buf, x.reshape(-1).view(np.uint8), 0, ggml.ids['q2_k'], x.shape, im[n].reshape(shapes[n][0], -1)[:len(x)], pool)
                 log('Probe', n, experts.source(n)[0], x.shape, f'Streuung {x.std():.5f}', size, 'Bytes', rss())
+        if a.plan and experts:  # jede uebrige Tensorform einmal wirklich umrechnen
+            seen = {}
+            for n in infos:
+                if types[n] != src[n] and not experts.source(n): seen.setdefault((shapes[n], types[n], n in im and im[n].shape), n)
+            with ThreadPoolExecutor(CPUS) as pool, open(os.devnull, 'wb') as buf:
+                for n in seen.values():
+                    raw = np.ascontiguousarray(LazyNumpyTensor.to_eager(infos[n].tensor)).reshape(-1).view(np.uint8); infos[n].tensor = None
+                    if write_tensor(ggml, buf, raw, src[n], types[n], shapes[n], im.get(n), pool) != sizes[n]: sys.exit(f'{n}: falsche Groesse')
+                    del raw
+            log(len(seen), 'weitere Tensorformen umgerechnet', rss())
         if a.plan: log('Plan in Ordnung'); sys.stdout.flush(); os._exit(0)
         for n, t in infos.items(): t.dtype, t.nbytes = T(types[n]), sizes[n]
         self.kv_data[0].pop('general.file_type', None)
