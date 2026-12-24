@@ -1,0 +1,27 @@
+name: One-off delete the DeepSeek 1017 overview on Hugging Face
+# Von Giuseppe am 24.12.2026 fuer genau dieses eine Repo freigegeben.
+'on':
+  push:
+    branches: [hf-delete-overview]
+permissions:
+  contents: read
+jobs:
+  delete:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          a = HfApi(token=os.environ['HF_TOKEN'].strip()); T = 'webmp3/Sakura-DeepSeek-V4.1-Flash-1017-Overview'
+          ls = lambda: {m.id for m in a.list_models(author='webmp3')}
+          before = ls()
+          if T not in before: raise SystemExit('Ziel nicht gefunden')
+          if any(f.endswith('.gguf') for f in a.list_repo_files(T)): raise SystemExit('enthaelt Modelldateien')
+          a.delete_repo(T, repo_type='model'); after = ls()
+          print('OUT entfernt', sorted(before - after), '| noch vorhanden:', a.repo_exists(T), '| 1214 noch da:', sorted(x for x in after if '1214' in x))
+          PY
