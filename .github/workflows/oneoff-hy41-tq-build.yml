@@ -20,7 +20,22 @@ env:
   HF_HUB_DISABLE_TELEMETRY: '1'
   HF_HUB_DISABLE_PROGRESS_BARS: '1'
 jobs:
+  warten:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 220); do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPERTS_RUN" --jq '.status + " " + (.conclusion // "")') || s=unbekannt
+            echo "$s"
+            case "$s" in "completed success") exit 0;; completed*) exit 1;; esac
+            sleep 60
+          done
+          exit 1
   build:
+    needs: warten
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
