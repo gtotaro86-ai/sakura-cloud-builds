@@ -1,7 +1,7 @@
 name: One-off Agent-Venus-125B model cards
 'on':
   push:
-    branches: [venus-cards]
+    branches: [hy41-tq-note]
 permissions:
   contents: read
 jobs:
