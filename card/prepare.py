@@ -1,4 +1,4 @@
-import os, pathlib, re, urllib.request, zipfile
+import pathlib, re, time, urllib.request, zipfile
 BAD = re.compile(rb'sakura-cloud-builds|gtotaro86-ai|gtotaro|totaro|giuseppe', re.I)
 BAD16 = re.compile(b'|'.join(s.encode('utf-16le') for s in ('sakura-cloud-builds', 'gtotaro', 'totaro', 'giuseppe')), re.I)
 out = pathlib.Path('runtime'); out.mkdir()
@@ -10,7 +10,12 @@ for f in sorted(pathlib.Path('win').rglob('*')):
     c, k = BAD16.subn(lambda m: 'x'.encode('utf-16le') * (len(m[0]) // 2), c)
     assert len(c) == len(b) and not BAD.search(c) and not BAD16.search(c)
     f.write_bytes(c); print('OUT', f, len(b), 'replaced', n + k)
-def get(u): return urllib.request.urlopen(u, timeout=60).read()
+def get(u):
+    for i in range(6):
+        try: return urllib.request.urlopen(u, timeout=60).read()
+        except OSError:
+            if i == 5: raise
+            time.sleep(5 * (i + 1))
 (out / 'LICENSE-llama.cpp').write_bytes(get('https://raw.githubusercontent.com/ggml-org/llama.cpp/d5805a310531ead22814f7be4c148252bb0bcb4b/LICENSE'))
 (out / 'LICENSE-AgentionAI').write_bytes(get('https://raw.githubusercontent.com/agentionai/llama.cpp/dc255f2/LICENSE'))
 for n in ('LICENSE-llama.cpp', 'LICENSE-AgentionAI'):
