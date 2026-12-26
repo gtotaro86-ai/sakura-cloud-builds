@@ -17,12 +17,22 @@ jobs:
       - name: Fetch the finished Windows build
         run: gh run download 51684710683 -R $env:GITHUB_REPOSITORY -n llama-server-tq2-windows-vulkan -D win
         env: {GH_TOKEN: '${{ github.token }}'}
+      - name: Vulkan loader, same version as the build
+        run: |
+          curl.exe -fL --retry 5 -o $env:RUNNER_TEMP/sdk.exe "https://sdk.lunarg.com/sdk/download/1.4.357.0/windows/vulkansdk-windows-X64-1.4.357.0.exe"
+          & "$env:RUNNER_TEMP\sdk.exe" --accept-licenses --default-answer --confirm-command install
+          Write-Host "OUT loader $(Test-Path C:\Windows\System32\vulkan-1.dll)"
+          Copy-Item win orig -Recurse
+          cmd /c "orig\llama-server.exe --help > orig.txt 2>&1"
+          Write-Host "OUT original exit $LASTEXITCODE size $((Get-Item orig.txt).Length)"
+          exit 0
       - name: Remove build paths, collect files
         run: python card/prepare.py
       - name: Check that the programs still start
         run: |
           foreach ($n in 'llama-server','llama-bench','llama-mtmd-cli') {
             cmd /c "win\$n.exe --help > help-$n.txt 2>&1"
+            Write-Host "OUT $n exit $LASTEXITCODE size $((Get-Item "help-$n.txt").Length)"
             if ((Get-Item "help-$n.txt").Length -lt 1000) { Get-Content "help-$n.txt"; Write-Error "$n does not start"; exit 1 }
           }
           cmd /c "win\llama-server.exe --version 2>&1"
