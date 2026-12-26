@@ -1,0 +1,33 @@
+name: One-off TQ runtime into the model repository
+'on':
+  push:
+    branches: [hy41-tq-runtime-in-repo]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  publish:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env: {PYTHONUTF8: '1'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: pip install --quiet huggingface_hub==2.3.0
+      - name: Fetch the finished Windows build
+        run: gh run download 51684710683 -R $env:GITHUB_REPOSITORY -n llama-server-tq2-windows-vulkan -D win
+        env: {GH_TOKEN: '${{ github.token }}'}
+      - name: Remove build paths, collect files
+        run: python card/prepare.py
+      - name: Check that the programs still start
+        run: |
+          foreach ($n in 'llama-server','llama-bench','llama-mtmd-cli') {
+            cmd /c "win\$n.exe --help > help-$n.txt 2>&1"
+            if ((Get-Item "help-$n.txt").Length -lt 1000) { Get-Content "help-$n.txt"; Write-Error "$n does not start"; exit 1 }
+          }
+          cmd /c "win\llama-server.exe --version 2>&1"
+          if (-not (Select-String -Path help-llama-server.txt -SimpleMatch -- '--ple')) { exit 1 }
+          exit 0
+      - name: Publish
+        run: python card/publish.py
+        env: {HF_TOKEN: '${{ secrets.HF_TOKEN }}'}
