@@ -1,5 +1,5 @@
 name: One-off delete MiniMax-M3.1-Flash and DeepSeek 1017 on Hugging Face
-# Von Giuseppe am 24.12.2026 fuer genau diese sechs Repos freigegeben.
+# Vom Besitzer am 24.12.2026 fuer genau diese sechs Repos freigegeben.
 'on':
   push:
     branches: [hf-delete-m31-1017]
