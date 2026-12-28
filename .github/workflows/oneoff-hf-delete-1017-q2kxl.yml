@@ -1,5 +1,5 @@
 name: One-off delete DeepSeek 1017 UD-Q2_K_XL on Hugging Face
-# Von Giuseppe am 24.12.2026 fuer genau dieses eine Repo freigegeben.
+# Vom Besitzer am 24.12.2026 fuer genau dieses eine Repo freigegeben.
 'on':
   push:
     branches: [hf-delete-1017-q2kxl]
