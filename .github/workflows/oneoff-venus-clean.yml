@@ -1,0 +1,35 @@
+name: One-off Venus runtime check
+'on':
+  push:
+    branches: [venus-runtime-clean]
+permissions:
+  contents: read
+jobs:
+  clean:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env: {PYTHONUTF8: '1'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: pip install --quiet huggingface_hub==2.3.0
+      - name: Scan and clean
+        run: python card/clean.py
+      - name: Vulkan loader
+        run: |
+          curl.exe -fL --retry 5 -o $env:RUNNER_TEMP/sdk.exe "https://sdk.lunarg.com/sdk/download/1.4.357.0/windows/vulkansdk-windows-X64-1.4.357.0.exe"
+          & "$env:RUNNER_TEMP\sdk.exe" --accept-licenses --default-answer --confirm-command install
+          exit 0
+      - name: Start check, original against cleaned
+        run: |
+          foreach ($e in Get-ChildItem new -Recurse -Filter *.exe) {
+            $o = $e.FullName.Replace("\new\", "\orig\")
+            cmd /c "`"$o`" --help > o.txt 2>&1"; $a = $LASTEXITCODE; $s = (Get-Item o.txt).Length
+            cmd /c "`"$($e.FullName)`" --help > n.txt 2>&1"; $b = $LASTEXITCODE; $t = (Get-Item n.txt).Length
+            Write-Host "OUT $($e.Name) original $a/$s cleaned $b/$t"
+            if ($a -ne $b -or $t -lt 1000 -or [math]::Abs($s - $t) -gt 200) { Write-Error "differs"; exit 1 }
+          }
+          exit 0
+      - name: Publish
+        run: python card/publish.py
+        env: {HF_TOKEN: '${{ secrets.HF_TOKEN }}'}
