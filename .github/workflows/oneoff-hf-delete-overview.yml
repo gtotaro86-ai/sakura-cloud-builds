@@ -1,5 +1,5 @@
 name: One-off delete the DeepSeek 1017 overview on Hugging Face
-# Von Giuseppe am 24.12.2026 fuer genau dieses eine Repo freigegeben.
+# Vom Besitzer am 24.12.2026 fuer genau dieses eine Repo freigegeben.
 'on':
   push:
     branches: [hf-delete-overview]
