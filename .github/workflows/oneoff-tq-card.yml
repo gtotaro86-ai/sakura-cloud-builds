@@ -1,0 +1,16 @@
+name: One-off TQ card
+'on':
+  push:
+    branches: [hy41-tq-card-runtime]
+permissions:
+  contents: read
+jobs:
+  card:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: pip install --quiet --break-system-packages huggingface_hub==2.3.0
+      - run: python3 card/publish.py
+        env: {HF_TOKEN: '${{ secrets.HF_TOKEN }}'}
