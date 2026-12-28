@@ -27,7 +27,7 @@ tags:
 
 [Tencent Hy4.1 flash](https://huggingface.co/tencent/Hy4.1-flash) (155.5B backbone, about 11B active per token) as **one file of @@GB@@ GB** (@@GIB@@ GiB) for machines with about **40 GiB of GPU memory**. The experts are stored in trellis codes at 1.875 bits per weight. Text only. Independent community release, not an official release of Tencent.
 
-> **This file does not load in upstream llama.cpp, LM Studio or Ollama.** It needs a small [patch for llama.cpp b13683](https://github.com/gtotaro86-ai/sakura-cloud-builds/tree/tq-runtime/tq-runtime) that adds the trellis type TQK7.
+> **This file does not load in upstream llama.cpp, LM Studio or Ollama.** It needs a small [patch for llama.cpp b13683](https://github.com/OWNER/sakura-cloud-builds/tree/tq-runtime/tq-runtime) that adds the trellis type TQK7.
 
 ## Which hardware?
 
@@ -59,7 +59,7 @@ llama-server \
   -ngl 999 -fa on --jinja -c 32768 -np 1 --temp 0.9 --top-p 1.0
 ```
 
-Build steps for the patched llama.cpp (CPU and Vulkan) are [here](https://github.com/gtotaro86-ai/sakura-cloud-builds/tree/tq-runtime/tq-runtime). The OpenAI-compatible API is at `http://127.0.0.1:8080/v1`. Reasoning effort is `high` (default) or `no_think`:
+Build steps for the patched llama.cpp (CPU and Vulkan) are [here](https://github.com/OWNER/sakura-cloud-builds/tree/tq-runtime/tq-runtime). The OpenAI-compatible API is at `http://127.0.0.1:8080/v1`. Reasoning effort is `high` (default) or `no_think`:
 
 ```json
 {"chat_template_kwargs": {"reasoning_effort": "no_think"}}
