@@ -1,0 +1,10 @@
+name: Strip build paths
+description: Overwrites the owner and repository name in finished files, so published programs do not show where they were built. Fails if anything is left.
+inputs:
+  path: {description: Folder with the finished files, required: true}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: {STRIP_PATH: '${{ inputs.path }}', PYTHONUTF8: '1'}
+      run: $(command -v python3 || command -v python) "$GITHUB_ACTION_PATH/strip.py" "$STRIP_PATH"

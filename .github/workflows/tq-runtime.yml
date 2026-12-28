@@ -55,5 +55,14 @@ jobs:
           cmd /c "out\llama-server.exe --help > help.txt 2>&1"
           foreach ($o in '--ple','--lazy-mode','--mmproj','--jinja') { if (-not (Select-String -Path help.txt -SimpleMatch -- $o)) { Write-Error "Option fehlt: $o"; exit 1 } }
           Get-ChildItem out | Format-Table Name, Length
+      - uses: ./.github/actions/strip-build-paths
+        with: {path: out}
+      - name: Bereinigte Programme starten
+        run: |
+          foreach ($n in 'llama-server','llama-bench','llama-mtmd-cli') {
+            cmd /c "out\$n.exe --help > clean.txt 2>&1"
+            if ($LASTEXITCODE -or (Get-Item clean.txt).Length -lt 1000) { Get-Content clean.txt; Write-Error "$n startet nicht"; exit 1 }
+            Write-Host "$n startet"
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: llama-server-tq2-windows-vulkan, path: out, retention-days: 30, if-no-files-found: error}
