@@ -1,0 +1,45 @@
+{
+ "focus": {
+  "size": 38558576224,
+  "sha256": "c4a2ed236ef857c6ac5fb31a3ba6dc07cdbd2e05fe0de19eef87805947545378"
+ },
+ "measure": {
+  "original": {
+   "tasks": 5,
+   "task_tokens": 112321,
+   "seeds": 5,
+   "logic": 0,
+   "short": 32,
+   "short_tokens": 7378,
+   "speed": 58.7,
+   "refused": 15,
+   "refused_harmless": 0
+  },
+  "concise": {
+   "tasks": 3,
+   "task_tokens": 50224,
+   "seeds": 2,
+   "logic": 0,
+   "short": 32,
+   "short_tokens": 4904,
+   "speed": 48.8,
+   "refused": null,
+   "refused_harmless": null
+  },
+  "focus": {
+   "tasks": 4,
+   "task_tokens": 25076,
+   "seeds": 3,
+   "logic": 2,
+   "short": 32,
+   "short_tokens": 4948,
+   "speed": 51.6,
+   "refused": 0,
+   "refused_harmless": 0
+  }
+ },
+ "note_en": "despite the name, it did **not** code better than the original in our small tests: it passed 4 of 5 tasks instead of 5, and one code task repeated 10 times passed 3 times instead of 5, twice with a real logic error where the original had none. What it gains is far fewer thinking tokens.",
+ "note_zh": "尽管名字如此，在我们的小规模测试中它的编程表现**并不**优于原版：5 个任务通过 4 个（原版 5 个）；同一道代码任务重复 10 次通过 3 次（原版 5 次），其中 2 次出现真正的逻辑错误（原版没有）。优势在于思考 token 少得多。",
+ "conc_note_en": "that build passed 4 of 5 coding tasks, against 5 for the original.",
+ "conc_note_zh": "该版本在 5 个编程任务中通过 4 个，原版为 5 个。"
+}
