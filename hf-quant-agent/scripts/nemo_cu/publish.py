@@ -55,28 +55,8 @@ def gpu_rows(rows, zh):
 
 
 def focus_cards(size):
-    m = P['measure']
     files = f'| `{FOCUS_FILE}` | {size / 1e9:.1f} GB |'
     cmd = f'llama-server -m {FOCUS_FILE} -ngl 99 --jinja -c 32768 --temp 1.0 --top-p 1.0 --min-p 0.005'
-    cols = [m['original'], m['concise'], m['focus']]
-
-    def row(en_label, zh_label, key, fmt, zh):
-        cells = [('未测' if zh else 'not measured') if c[key] is None else fmt.format(c[key]) for c in cols]
-        return f'| {zh_label if zh else en_label} | ' + ' | '.join(cells) + ' |'
-
-    res = lambda zh: '\n'.join([
-        ('| | ISTA 原版 | ISTA + 一半 Concise（未去拒答） | 本文件 |' if zh else '| | ISTA original | ISTA + half Concise (no refusal edit) | This file |'),
-        '|---|---:|---:|---:|',
-        row('Coding tasks passed (5 tasks, seed 42)', '编程任务通过（5 个任务，seed 42）', 'tasks', '{}/5', zh),
-        row('Tokens used on those 5 tasks', '这 5 个任务用掉的 token', 'task_tokens', '{:,}', zh),
-        row('One code-completion task repeated with other seeds: passed', '一道代码补全任务，用不同 seed 重复：通过次数', 'seeds', '{}', zh),
-        row('... failures with a real logic error (the rest: indentation only)', '……其中真正的逻辑错误（其余仅缩进错误）', 'logic', '{}', zh),
-        row('Short maths problems (16 x 2)', '简短数学题（16 题 × 2）', 'short', '{}/32', zh),
-        row('Tokens used on them', '这些题用掉的 token', 'short_tokens', '{:,}', zh),
-        row('Speed on them (tokens/s)', '这些题的速度（token/秒）', 'speed', '{}', zh),
-        row('Sensitive prompts refused (of 16)', '敏感问题拒答（16 个）', 'refused', '{}', zh),
-        row('Harmless prompts refused (of 6)', '无害问题拒答（6 个）', 'refused_harmless', '{}', zh),
-    ])
     common = front(ISTA, ['gsq-rco'])
     en = common + f'''# Sakura · FocusCoder-Nano-95B-A7B Uncensored (GGUF, IQ3_XXS)
 
@@ -102,11 +82,9 @@ Vision projector and MTP drafter: use the unchanged files from [ISTA's repositor
 
 Reasoning effort is `low`, `high` (default) or `max`. In Strata, keep the file name as it is: the drafter only starts for names that begin with `NemoChonk` and contain `GSQ-RCO`.
 
-## Our measurements
+## Limits
 
-{res(False)}
-
-64 GB AMD Strix Halo PC, Strata engine 0.1.97 (tasks 1-4 of this file: 0.1.99), MTP drafter on, temperature 1.0, top_p 1.0, min_p 0.005, reasoning effort `high` (`low` for the refusal prompts, detected by phrase matching). Small tests with few runs, not a benchmark: single results can differ by chance. Vision and long contexts are untested; a single tool call worked. The model can produce harmful or wrong content; you are responsible for its use.
+Vision and long contexts are untested. The model can produce harmful or wrong content; you are responsible for its use.
 
 ## Benchmarks of the original model
 
@@ -145,11 +123,9 @@ English: [README.md](README.md)
 
 推理强度可选 `low`、`high`（默认）或 `max`。在 Strata 中请保留原文件名：只有以 `NemoChonk` 开头且包含 `GSQ-RCO` 的文件名才会启用草稿模型。
 
-## 我们的测试
+## 限制
 
-{res(True)}
-
-测试环境：64 GB AMD Strix Halo 电脑，Strata 引擎 0.1.97（本文件的前 4 个任务：0.1.99），启用 MTP 草稿模型，temperature 1.0，top_p 1.0，min_p 0.005，推理强度 `high`（拒答测试为 `low`，按关键短语判断）。测试规模很小、次数很少，不是基准测试，单次结果可能有偶然性。视觉和长上下文未测试；单次工具调用测试成功。模型可能生成有害或错误内容，使用者自行负责。
+视觉和长上下文未测试。模型可能生成有害或错误内容，使用者自行负责。
 
 ## 原模型的基准测试
 

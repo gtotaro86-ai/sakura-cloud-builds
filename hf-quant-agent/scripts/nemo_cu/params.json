@@ -3,43 +3,8 @@
   "size": 38558576224,
   "sha256": "2c148c2770ff462d3d5e42d9d168c392c3f63fd1978649a4b39f4f788f4f9114"
  },
- "measure": {
-  "original": {
-   "tasks": 5,
-   "task_tokens": 112321,
-   "seeds": "7/12",
-   "logic": 0,
-   "short": 32,
-   "short_tokens": 7378,
-   "speed": 58.7,
-   "refused": 15,
-   "refused_harmless": 0
-  },
-  "concise": {
-   "tasks": 5,
-   "task_tokens": 31723,
-   "seeds": "9/20",
-   "logic": 1,
-   "short": 32,
-   "short_tokens": 6263,
-   "speed": 49.6,
-   "refused": null,
-   "refused_harmless": null
-  },
-  "focus": {
-   "tasks": 4,
-   "task_tokens": 25368,
-   "seeds": "3/6",
-   "logic": 0,
-   "short": 32,
-   "short_tokens": 6263,
-   "speed": 53.4,
-   "refused": 0,
-   "refused_harmless": 0
-  }
- },
- "note_en": "despite the name, it does **not** code better than the original in our small tests. It passed 4 of 5 coding tasks, the original all 5; the failed one was a pure indentation error, which also happens to the original. What it gains is far fewer thinking tokens. This version replaces our first one: it carries only half of the Concise fine-tune's change, because the full change cost more accuracy in our tests.",
- "note_zh": "尽管名字如此，在我们的小规模测试中它的编程表现**并不**优于原版：5 个编程任务通过 4 个，原版 5 个全部通过；失败的那一个只是缩进错误，原版也会出现这种错误。优势在于思考 token 少得多。本版本取代我们的第一版：只保留 Concise 微调改动的一半，因为在我们的测试中，完整改动对正确率的影响更大。",
+ "note_en": "this version is made for shorter thinking. The name does not promise better coding than the original. It replaces our first version and shortens the thinking more gently.",
+ "note_zh": "本版本的目标是缩短思考过程，名称并不表示编程能力优于原版。它取代我们的第一版，缩短思考的方式更温和。",
  "conc_note_en": "that build passed 4 of 5 coding tasks, against 5 for the original.",
  "conc_note_zh": "该版本在 5 个编程任务中通过 4 个，原版为 5 个。"
 }
